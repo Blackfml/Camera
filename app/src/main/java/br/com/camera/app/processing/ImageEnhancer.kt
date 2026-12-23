@@ -1,0 +1,534 @@
+package br.com.camera.app.processing
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.Matrix
+import androidx.exifinterface.media.ExifInterface
+import br.com.camera.app.model.EnhancementRecipe
+import br.com.camera.app.model.LiveAnalysis
+import br.com.camera.app.model.PhotoPreset
+import br.com.camera.app.model.SceneType
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * Fast, memory-safe pixel enhancement engine tuned for MediaTek Helio G99-Ultra.
+ * Uses precomputed LUTs + row-buffered sharpening so 12.5MP photos process smoothly
+ * without overheating or OutOfMemory errors.
+ */
+object ImageEnhancer {
+
+    /**
+     * Merges a preset base recipe with smart scene-aware adjustments (Auto IA).
+     */
+    fun buildSmartRecipe(
+        preset: PhotoPreset,
+        analysis: LiveAnalysis?,
+        enableSmartSceneTuning: Boolean
+    ): EnhancementRecipe {
+        val base = preset.baseRecipe
+        if (!enableSmartSceneTuning || analysis == null || preset.isMonochrome) return base
+
+        var ev = base.exposureEv
+        var contrast = base.contrast
+        var highlights = base.highlights
+        var shadows = base.shadows
+        var vibrance = base.vibrance
+        var saturation = base.saturation
+        var temp = base.temperature
+        var sharpness = base.sharpness
+
+        // Dynamic exposure & tonal balance
+        when {
+            analysis.meanLuma < 72f -> {
+                ev += 0.22f
+                shadows += 0.12f
+                sharpness = (sharpness - 0.06f).coerceAtLeast(0f) // avoid amplifying night noise
+            }
+            analysis.meanLuma > 180f -> {
+                ev -= 0.14f
+                highlights -= 0.14f
+            }
+        }
+
+        if (analysis.clippedHighlightsPct > 5f) {
+            highlights -= (analysis.clippedHighlightsPct / 50f).coerceAtMost(0.22f)
+        }
+        if (analysis.crushedShadowsPct > 12f) {
+            shadows += (analysis.crushedShadowsPct / 80f).coerceAtMost(0.22f)
+        }
+
+        // Gentle contrast boost on flat/hazy frames
+        if (analysis.stdLuma < 38f) {
+            contrast += 0.10f
+            vibrance += 0.08f
+        }
+
+        // Subtle auto color-cast correction (capped so golden hour stays golden!)
+        when {
+            analysis.warmthScore > 0.18f && analysis.scene != SceneType.FOOD_WARM -> {
+                temp -= 0.08f
+            }
+            analysis.warmthScore < -0.14f && analysis.scene != SceneType.LANDSCAPE -> {
+                temp += 0.08f
+            }
+        }
+
+        // Protect colors when scene is already very saturated
+        if (analysis.saturationMean > 0.45f) {
+            saturation -= 0.06f
+            vibrance *= 0.6f
+        } else if (analysis.saturationMean < 0.20f) {
+            vibrance += 0.10f
+        }
+
+        return EnhancementRecipe(
+            exposureEv = ev.coerceIn(-1f, 1f),
+            contrast = contrast.coerceIn(-0.45f, 0.45f),
+            highlights = highlights.coerceIn(-0.5f, 0.5f),
+            shadows = shadows.coerceIn(-0.5f, 0.5f),
+            saturation = saturation.coerceIn(-1f, 0.45f),
+            vibrance = vibrance.coerceIn(-0.4f, 0.45f),
+            temperature = temp.coerceIn(-0.45f, 0.45f),
+            tint = base.tint.coerceIn(-0.45f, 0.45f),
+            sharpness = sharpness.coerceIn(0f, 0.7f),
+            vignette = base.vignette.coerceIn(0f, 0.55f),
+            grain = base.grain.coerceIn(0f, 0.45f)
+        )
+    }
+
+    /**
+     * Generates a lightweight ColorMatrix for real-time Compose viewfinder/preview overlay.
+     */
+    fun toPreviewColorMatrix(recipe: EnhancementRecipe): ColorMatrix {
+        val m = ColorMatrix()
+
+        // Saturation approximation
+        val sat = (1f + recipe.saturation + recipe.vibrance * 0.45f).coerceIn(0f, 2f)
+        m.setSaturation(sat)
+
+        // Exposure + contrast scale
+        val evScale = 2.0.pow(recipe.exposureEv.toDouble() * 0.75).toFloat()
+        val cScale = (1f + recipe.contrast * 0.75f)
+        val totalScale = evScale * cScale
+        val cOffset = 128f * (1f - cScale) + (recipe.shadows - recipe.highlights * 0.5f) * 26f
+
+        // Temperature & tint gains
+        val rGain = (1f + recipe.temperature * 0.18f + recipe.tint * 0.08f) * totalScale
+        val gGain = (1f - recipe.tint * 0.12f) * totalScale
+        val bGain = (1f - recipe.temperature * 0.18f + recipe.tint * 0.08f) * totalScale
+
+        val adjust = ColorMatrix(
+            floatArrayOf(
+                rGain, 0f, 0f, 0f, cOffset,
+                0f, gGain, 0f, 0f, cOffset,
+                0f, 0f, bGain, 0f, cOffset,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        m.postConcat(adjust)
+        return m
+    }
+
+    /**
+     * Applies full high-quality enhancement pipeline to a Bitmap (creates a new Bitmap).
+     */
+    fun applyRecipe(source: Bitmap, recipe: EnhancementRecipe): Bitmap {
+        val width = source.width
+        val height = source.height
+        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+
+        // Precompute 256-entry tonal LUT (Exposure + Shadows + Highlights + S-curve Contrast)
+        val lut = buildToneLut(recipe)
+
+        // White balance channel multipliers
+        val rMult = (1f + recipe.temperature * 0.20f + recipe.tint * 0.08f).coerceIn(0.75f, 1.30f)
+        val gMult = (1f - recipe.tint * 0.14f).coerceIn(0.80f, 1.25f)
+        val bMult = (1f - recipe.temperature * 0.20f + recipe.tint * 0.08f).coerceIn(0.75f, 1.30f)
+
+        val isBw = recipe.saturation <= -0.98f
+        val satFactor = (1f + recipe.saturation).coerceIn(0f, 1.8f)
+        val vibAmount = recipe.vibrance
+        val doVignette = recipe.vignette > 0.01f
+        val vigStrength = recipe.vignette * 0.65f
+        val doGrain = recipe.grain > 0.01f
+        val grainAmp = recipe.grain * 22f
+
+        val halfW = width * 0.5f
+        val halfH = height * 0.5f
+        val invMaxDist2 = 1f / (halfW * halfW + halfH * halfH).coerceAtLeast(1f)
+
+        val rowPixels = IntArray(width)
+        var rngState = 133791L
+
+        for (y in 0 until height) {
+            source.getPixels(rowPixels, 0, width, 0, y, width, 1)
+            val dy = y - halfH
+            val dy2 = dy * dy
+
+            for (x in 0 until width) {
+                val p = rowPixels[x]
+                var r = (p shr 16) and 0xFF
+                var g = (p shr 8) and 0xFF
+                var b = p and 0xFF
+
+                // 1. Tone LUT per channel
+                r = lut[r]
+                g = lut[g]
+                b = lut[b]
+
+                var rf: Float
+                var gf: Float
+                var bf: Float
+
+                if (isBw) {
+                    val luma = 0.299f * r + 0.587f * g + 0.114f * b
+                    rf = luma
+                    gf = luma
+                    bf = luma
+                } else {
+                    // 2. White balance
+                    rf = r * rMult
+                    gf = g * gMult
+                    bf = b * bMult
+
+                    // 3. Saturation + skin-safe Vibrance
+                    val luma = 0.299f * rf + 0.587f * gf + 0.114f * bf
+                    val maxC = max(rf, max(gf, bf))
+                    val minC = min(rf, min(gf, bf))
+                    val curSat = if (maxC > 1f) (maxC - minC) / maxC else 0f
+
+                    // Skin tone protection mask (warm orange/peach hues get gentler vibrance)
+                    val isWarmSkin = rf > gf && gf > bf && (rf - bf) > 15f && (rf - bf) < 110f
+                    val skinDamp = if (isWarmSkin) 0.42f else 1.0f
+
+                    val vibBoost = vibAmount * (1f - curSat) * skinDamp
+                    val finalSat = (satFactor + vibBoost).coerceIn(0f, 1.9f)
+
+                    rf = luma + (rf - luma) * finalSat
+                    gf = luma + (gf - luma) * finalSat
+                    bf = luma + (bf - luma) * finalSat
+                }
+
+                // 4. Radial optical vignette
+                if (doVignette) {
+                    val dx = x - halfW
+                    val normDist2 = (dx * dx + dy2) * invMaxDist2
+                    val falloff = (normDist2 - 0.18f).coerceAtLeast(0f)
+                    val vFactor = (1f - falloff * falloff * vigStrength * 1.4f).coerceIn(0.45f, 1f)
+                    rf *= vFactor
+                    gf *= vFactor
+                    bf *= vFactor
+                }
+
+                // 5. Subtle organic film grain (fast xorshift)
+                if (doGrain) {
+                    rngState = rngState xor (rngState shl 13)
+                    rngState = rngState xor (rngState shr 7)
+                    rngState = rngState xor (rngState shl 17)
+                    val n = (((rngState and 0xFFL).toFloat() / 255f) - 0.5f) * grainAmp
+                    rf += n
+                    gf += n
+                    bf += n
+                }
+
+                val ri = rf.roundToInt().coerceIn(0, 255)
+                val gi = gf.roundToInt().coerceIn(0, 255)
+                val bi = bf.roundToInt().coerceIn(0, 255)
+                rowPixels[x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+            }
+
+            output.setPixels(rowPixels, 0, width, 0, y, width, 1)
+        }
+
+        // 6. Fast edge-aware unsharp mask (halo-limited for crisp HP3 detail)
+        if (recipe.sharpness > 0.03f) {
+            applySubtleUnsharpInPlace(output, recipe.sharpness)
+        }
+
+        return output
+    }
+
+    private fun buildToneLut(recipe: EnhancementRecipe): IntArray {
+        val lut = IntArray(256)
+        val evGain = 2.0.pow(recipe.exposureEv.toDouble() * 0.85).toFloat()
+        val contrastK = recipe.contrast * 0.85f
+        val shadowLift = recipe.shadows * 0.36f
+        val highlightRecover = recipe.highlights * 0.38f
+
+        for (i in 0..255) {
+            var v = (i / 255f) * evGain
+            v = v.coerceIn(0f, 1f)
+
+            // Shadow lift affects darker tones smoothly
+            val shadowMask = (1f - v) * (1f - v)
+            v += shadowLift * shadowMask * v.coerceAtLeast(0.08f) * 2.1f
+
+            // Highlight recovery compresses bright tones gently without graying mids
+            val highlightMask = v * v
+            v += highlightRecover * highlightMask * (1f - v * 0.15f)
+            v = v.coerceIn(0f, 1f)
+
+            // Smooth S-curve contrast around mid-gray
+            if (abs(contrastK) > 0.005f) {
+                val centered = v - 0.5f
+                val s = v + contrastK * centered * (1f - 4f * centered * centered) * 1.45f
+                v = s.coerceIn(0f, 1f)
+            }
+
+            lut[i] = (v * 255f).roundToInt().coerceIn(0, 255)
+        }
+        return lut
+    }
+
+    /**
+     * Lightweight 3-row rolling Unsharp Mask so we never duplicate the full 12.5MP buffer.
+     * Uses soft coring + clamping to avoid sharpening noise or creating white halos.
+     */
+    private fun applySubtleUnsharpInPlace(bitmap: Bitmap, strength: Float) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 3 || h < 3) return
+
+        val amount = strength * 0.72f
+        var prevRow = IntArray(w)
+        var currRow = IntArray(w)
+        var nextRow = IntArray(w)
+        val outRow = IntArray(w)
+
+        bitmap.getPixels(prevRow, 0, w, 0, 0, w, 1)
+        bitmap.getPixels(currRow, 0, w, 0, 1, w, 1)
+
+        for (y in 1 until h - 1) {
+            bitmap.getPixels(nextRow, 0, w, 0, y + 1, w, 1)
+            outRow[0] = currRow[0]
+            outRow[w - 1] = currRow[w - 1]
+
+            for (x in 1 until w - 1) {
+                val c = currRow[x]
+                val cr = (c shr 16) and 0xFF
+                val cg = (c shr 8) and 0xFF
+                val cb = c and 0xFF
+
+                val l = currRow[x - 1]
+                val r = currRow[x + 1]
+                val u = prevRow[x]
+                val d = nextRow[x]
+
+                val avgR = (((l shr 16) and 0xFF) + ((r shr 16) and 0xFF) + ((u shr 16) and 0xFF) + ((d shr 16) and 0xFF)) shr 2
+                val avgG = (((l shr 8) and 0xFF) + ((r shr 8) and 0xFF) + ((u shr 8) and 0xFF) + ((d shr 8) and 0xFF)) shr 2
+                val avgB = ((l and 0xFF) + (r and 0xFF) + (u and 0xFF) + (d and 0xFF)) shr 2
+
+                val dr = cr - avgR
+                val dg = cg - avgG
+                val db = cb - avgB
+
+                // Coring: ignore tiny noise fluctuations
+                val edgeMag = abs(dr) + abs(dg) + abs(db)
+                if (edgeMag < 10) {
+                    outRow[x] = c
+                } else {
+                    val nr = (cr + (dr * amount).roundToInt().coerceIn(-22, 22)).coerceIn(0, 255)
+                    val ng = (cg + (dg * amount).roundToInt().coerceIn(-22, 22)).coerceIn(0, 255)
+                    val nb = (cb + (db * amount).roundToInt().coerceIn(-22, 22)).coerceIn(0, 255)
+                    outRow[x] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+                }
+            }
+
+            bitmap.setPixels(outRow, 0, w, 0, y, w, 1)
+            val recycled = prevRow
+            prevRow = currRow
+            currRow = nextRow
+            nextRow = recycled
+        }
+    }
+
+    /**
+     * Rotates bitmap upright based on EXIF orientation tag.
+     */
+    fun applyExifOrientation(bitmap: Bitmap, filePath: String): Bitmap {
+        val orientation = runCatching {
+            ExifInterface(filePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            else -> return bitmap
+        }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
+    /**
+     * Computes a fast LiveAnalysis snapshot directly from an Android Bitmap
+     * (used by the Post-Photo Studio and PhotoEvaluator).
+     */
+    fun analyzeBitmap(bitmap: Bitmap): LiveAnalysis {
+        val w = bitmap.width
+        val h = bitmap.height
+        val stepX = max(1, w / 48)
+        val stepY = max(1, h / 48)
+
+        val bins = IntArray(32)
+        var count = 0
+        var sumY = 0.0
+        var sumY2 = 0.0
+        var centerY = 0.0
+        var centerN = 0
+        var borderY = 0.0
+        var borderN = 0
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        var sumSat = 0.0
+        var clipped = 0
+        var crushed = 0
+        var upperBlue = 0
+        var upperN = 0
+        var edgeSum = 0.0
+        var edgeN = 0
+
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val c = bitmap.getPixel(x, y)
+                val r = Color.red(c)
+                val g = Color.green(c)
+                val b = Color.blue(c)
+                val luma = 0.299f * r + 0.587f * g + 0.114f * b
+
+                sumY += luma
+                sumY2 += luma * luma
+                sumR += r
+                sumG += g
+                sumB += b
+
+                val maxC = max(r, max(g, b))
+                val minC = min(r, min(g, b))
+                if (maxC > 10) sumSat += (maxC - minC).toFloat() / maxC
+
+                bins[((luma * 31f) / 255f).roundToInt().coerceIn(0, 31)]++
+                if (luma >= 246f) clipped++
+                if (luma <= 14f) crushed++
+
+                val nx = x.toFloat() / w
+                val ny = y.toFloat() / h
+                if (nx in 0.28f..0.72f && ny in 0.25f..0.75f) {
+                    centerY += luma
+                    centerN++
+                } else {
+                    borderY += luma
+                    borderN++
+                }
+
+                if (ny < 0.38f) {
+                    upperN++
+                    if (b > r + 14 && b > g - 6 && luma > 95f) upperBlue++
+                }
+
+                if (x + stepX < w) {
+                    val c2 = bitmap.getPixel(x + stepX, y)
+                    val l2 = 0.299f * Color.red(c2) + 0.587f * Color.green(c2) + 0.114f * Color.blue(c2)
+                    edgeSum += abs(l2 - luma)
+                    edgeN++
+                }
+
+                count++
+                x += stepX
+            }
+            y += stepY
+        }
+
+        if (count == 0) return LiveAnalysis()
+        val meanY = (sumY / count).toFloat()
+        val stdY = sqrt(max(0.0, (sumY2 / count) - meanY * meanY)).toFloat()
+        val avgR = (sumR / count).toFloat()
+        val avgG = (sumG / count).toFloat()
+        val avgB = (sumB / count).toFloat()
+        val warmth = ((avgR - avgB) / 255f).coerceIn(-1f, 1f)
+        val clippedPct = (clipped * 100f) / count
+        val crushedPct = (crushed * 100f) / count
+        val satMean = (sumSat / count).toFloat()
+        val upperBlueScore = if (upperN > 0) upperBlue.toFloat() / upperN else 0f
+        val sharp = if (edgeN > 0) ((edgeSum / edgeN) / 28f).toFloat().coerceIn(0f, 1f) else 0.5f
+
+        val maxBin = (bins.maxOrNull() ?: 1).coerceAtLeast(1)
+        val hist = FloatArray(32) { bins[it].toFloat() / maxBin }
+
+        val cY = if (centerN > 0) (centerY / centerN).toFloat() else meanY
+        val bY = if (borderN > 0) (borderY / borderN).toFloat() else meanY
+
+        val scene = when {
+            meanY < 68f || crushedPct > 28f -> SceneType.LOW_LIGHT
+            bY - cY > 42f && clippedPct > 4f -> SceneType.BACKLIGHT
+            clippedPct > 11f || meanY > 190f -> SceneType.HARSH_SUN
+            stdY < 26f && sharp < 0.22f -> SceneType.HAZY_LENS
+            upperBlueScore > 0.26f && meanY > 105f -> SceneType.LANDSCAPE
+            warmth > 0.14f && satMean > 0.26f -> SceneType.FOOD_WARM
+            else -> SceneType.BALANCED
+        }
+
+        return LiveAnalysis(
+            meanLuma = meanY,
+            stdLuma = stdY,
+            centerLuma = cY,
+            borderLuma = bY,
+            clippedHighlightsPct = clippedPct,
+            crushedShadowsPct = crushedPct,
+            avgR = avgR,
+            avgG = avgG,
+            avgB = avgB,
+            warmthScore = warmth,
+            saturationMean = satMean,
+            upperBlueScore = upperBlueScore,
+            sharpnessMetric = sharp,
+            histogram = hist,
+            scene = scene
+        )
+    }
+
+    /**
+     * Copies essential photography EXIF tags from source JPEG to processed JPEG.
+     */
+    fun copyExif(sourcePath: String, destPath: String, description: String) {
+        runCatching {
+            val src = ExifInterface(sourcePath)
+            val dst = ExifInterface(destPath)
+            val tags = listOf(
+                ExifInterface.TAG_MAKE,
+                ExifInterface.TAG_MODEL,
+                ExifInterface.TAG_DATETIME,
+                ExifInterface.TAG_DATETIME_ORIGINAL,
+                ExifInterface.TAG_EXPOSURE_TIME,
+                ExifInterface.TAG_F_NUMBER,
+                ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+                ExifInterface.TAG_FOCAL_LENGTH,
+                ExifInterface.TAG_WHITE_BALANCE,
+                ExifInterface.TAG_GPS_LATITUDE,
+                ExifInterface.TAG_GPS_LATITUDE_REF,
+                ExifInterface.TAG_GPS_LONGITUDE,
+                ExifInterface.TAG_GPS_LONGITUDE_REF
+            )
+            for (tag in tags) {
+                src.getAttribute(tag)?.let { dst.setAttribute(tag, it) }
+            }
+            dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            dst.setAttribute(ExifInterface.TAG_SOFTWARE, "camera (Motor Inteligente G99)")
+            dst.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, description)
+            dst.saveAttributes()
+        }
+    }
+}

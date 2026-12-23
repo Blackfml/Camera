@@ -1,0 +1,183 @@
+package br.com.camera.app.camera
+
+import br.com.camera.app.model.CameraMode
+import br.com.camera.app.model.CoachingTip
+import br.com.camera.app.model.GridOverlayType
+import br.com.camera.app.model.LiveAnalysis
+import br.com.camera.app.model.PhotoPreset
+import br.com.camera.app.model.SceneType
+import br.com.camera.app.model.TipSeverity
+import kotlin.math.abs
+
+/**
+ * Fabiano Martins / Editaí-inspired real-time photography coach.
+ * Turns live luminance, color balance, face count, and accelerometer data
+ * into one clear, encouraging, actionable tip in Brazilian Portuguese.
+ */
+object SmartCoach {
+
+    fun generateTip(
+        analysis: LiveAnalysis,
+        level: LevelState,
+        mode: CameraMode,
+        currentZoom: Float,
+        currentPreset: PhotoPreset,
+        currentGrid: GridOverlayType,
+        smartAutoEvEnabled: Boolean
+    ): CoachingTip {
+        val absRoll = abs(level.rollDegrees)
+
+        // 1. Hand shake warning in low light
+        if (analysis.scene == SceneType.LOW_LIGHT && !level.isSteady) {
+            return CoachingTip(
+                id = "steady_night",
+                headline = "Firme a mão antes de clicar",
+                detail = "Pouca luz exige mais tempo do obturador. Apoie os cotovelos no corpo — o OIS da lente principal ajuda, mas segurar firme evita borrões.",
+                severity = TipSeverity.ADJUST
+            )
+        }
+
+        // 2. Dirty lens / low contrast haze detection
+        if (analysis.scene == SceneType.HAZY_LENS) {
+            return CoachingTip(
+                id = "clean_lens",
+                headline = "Lente pode estar com gordura",
+                detail = "Notei baixo contraste e pouca nitidez. Passe uma camiseta de algodão limpa no vidro da câmera de 200MP — faz milagres!",
+                severity = TipSeverity.ADJUST
+            )
+        }
+
+        // 3. Backlight warning
+        if (analysis.scene == SceneType.BACKLIGHT) {
+            return CoachingTip(
+                id = "backlight",
+                headline = "Contra-luz! Toque no assunto",
+                detail = "O fundo está muito mais claro que o centro. Gire um pouco para a luz bater de lado ou suba a exposição para iluminar quem você está fotografando.",
+                actionLabel = "Subir +0.7 EV",
+                suggestedEvOffset = 0.7f,
+                severity = TipSeverity.ADJUST
+            )
+        }
+
+        // 4. Blown highlights protection
+        if (analysis.clippedHighlightsPct > 10f) {
+            return CoachingTip(
+                id = "highlights_clip",
+                headline = if (smartAutoEvEnabled) "Luz forte — baixando EV p/ salvar céu" else "Céu estourando! Baixe a luz",
+                detail = "Áreas totalmente brancas não voltam na edição. Um toque em -0.7 EV protege nuvens e rostos sem perder qualidade no Helio G99.",
+                actionLabel = "Aplicar -0.7 EV",
+                suggestedEvOffset = -0.7f,
+                severity = TipSeverity.ADJUST
+            )
+        }
+
+        // 5. Tilted horizon
+        if (absRoll >= 3.2f && level.pitchDegrees > 25f) {
+            val deg = String.format("%.0f°", absRoll)
+            return CoachingTip(
+                id = "horizon_tilt",
+                headline = "Horizonte inclinado ($deg)",
+                detail = "Alinhe o celular até a barra central ficar verde. Fotos retas instantaneamente parecem mais profissionais!",
+                severity = TipSeverity.ADJUST
+            )
+        }
+
+        // 6. Portrait coaching
+        if (analysis.scene == SceneType.PORTRAIT || mode == CameraMode.PORTRAIT) {
+            if (currentZoom < 1.6f) {
+                return CoachingTip(
+                    id = "portrait_zoom",
+                    headline = "Experimente o zoom 2× para retratos",
+                    detail = "Dê dois passos para trás e use 2× (recorte lossless do sensor de 200MP). O rosto fica mais proporcional e o fundo mais suave!",
+                    actionLabel = if (currentPreset != PhotoPreset.PORTRAIT_WARM) "Modo Retrato" else null,
+                    suggestedPreset = if (currentPreset != PhotoPreset.PORTRAIT_WARM) PhotoPreset.PORTRAIT_WARM else null,
+                    suggestedGrid = if (currentGrid != GridOverlayType.PORTRAIT) GridOverlayType.PORTRAIT else null,
+                    severity = TipSeverity.CREATIVE
+                )
+            }
+            return CoachingTip(
+                id = "portrait_ready",
+                headline = "Retrato ótimo! Olhos na linha de cima",
+                detail = "Peça para a pessoa girar os ombros levemente a 45° e deixar o queixo um pouquinho para frente. Quando o nível ficar verde, clique!",
+                severity = TipSeverity.GOOD
+            )
+        }
+
+        // 7. Night / Low light coaching
+        if (analysis.scene == SceneType.LOW_LIGHT || mode == CameraMode.NIGHT) {
+            if (currentZoom < 0.9f) {
+                return CoachingTip(
+                    id = "night_avoid_uw",
+                    headline = "Prefira 1× à noite (tem OIS)",
+                    detail = "A lente 0.6× do Redmi Note 13 Pro não tem estabilização óptica e gera mais ruído no escuro. Use 1× para fotos muito mais limpas.",
+                    severity = TipSeverity.ADJUST
+                )
+            }
+            return CoachingTip(
+                id = "night_ready",
+                headline = "Cena noturna: mantenha firme 1s",
+                detail = "A abertura f/1.65 com Super Pixel está captando bastante luz. Toque no ponto mais brilhante se as luzes estiverem estourando.",
+                actionLabel = if (currentPreset != PhotoPreset.CLEAN_NIGHT) "Perfil Noite" else null,
+                suggestedPreset = if (currentPreset != PhotoPreset.CLEAN_NIGHT) PhotoPreset.CLEAN_NIGHT else null,
+                severity = TipSeverity.CREATIVE
+            )
+        }
+
+        // 8. Landscape / Sky
+        if (analysis.scene == SceneType.LANDSCAPE) {
+            return CoachingTip(
+                id = "landscape_sky",
+                headline = "Céu bonito! Alinhe na grade",
+                detail = "Coloque o horizonte na linha inferior se o céu for o destaque, ou na superior se quiser mostrar mais o chão.",
+                actionLabel = if (currentPreset != PhotoPreset.VIVID_LANDSCAPE) "Perfil Paisagem" else null,
+                suggestedPreset = if (currentPreset != PhotoPreset.VIVID_LANDSCAPE) PhotoPreset.VIVID_LANDSCAPE else null,
+                severity = TipSeverity.CREATIVE
+            )
+        }
+
+        // 9. Warm / Food scene
+        if (analysis.scene == SceneType.FOOD_WARM) {
+            return CoachingTip(
+                id = "food_tip",
+                headline = "Luz quente ótima p/ comida ou produto",
+                detail = "Pratos altos brilham a 45°. Pizzas e mesas completas ficam incríveis de cima (90°) — use 2× para não fazer sombra!",
+                actionLabel = if (currentPreset != PhotoPreset.FOOD_APPETITE) "Perfil Comida" else null,
+                suggestedPreset = if (currentPreset != PhotoPreset.FOOD_APPETITE) PhotoPreset.FOOD_APPETITE else null,
+                suggestedGrid = if (currentGrid != GridOverlayType.FLAT_LAY) GridOverlayType.FLAT_LAY else null,
+                severity = TipSeverity.CREATIVE
+            )
+        }
+
+        // 10. Excessively cool or warm color cast check
+        if (analysis.warmthScore > 0.20f) {
+            return CoachingTip(
+                id = "warm_cast",
+                headline = "Luz bem amarelada detectada",
+                detail = "Lâmpadas amarelas deixam a pele alaranjada. Se quiser cores mais naturais, o Motor Inteligente vai equilibrar a temperatura na captura.",
+                severity = TipSeverity.CREATIVE
+            )
+        }
+
+        // 11. Balanced and steady — golden moment!
+        return CoachingTip(
+            id = "ready_pro",
+            headline = "Luz equilibrada! Pronto para clicar",
+            detail = "Exposição, contraste e estabilidade estão ótimos. Confirme se o fundo está limpo e aperte o obturador suavemente.",
+            severity = TipSeverity.GOOD
+        )
+    }
+
+    /**
+     * Calculates smart EV compensation offset (in stops) for Auto IA mode.
+     */
+    fun computeAutoEvStops(analysis: LiveAnalysis): Float {
+        return when {
+            analysis.clippedHighlightsPct > 14f -> -0.7f
+            analysis.clippedHighlightsPct > 7f -> -0.4f
+            analysis.scene == SceneType.BACKLIGHT -> 0.5f
+            analysis.meanLuma < 52f && analysis.clippedHighlightsPct < 1.5f -> 0.4f
+            analysis.meanLuma > 188f -> -0.5f
+            else -> 0f
+        }
+    }
+}

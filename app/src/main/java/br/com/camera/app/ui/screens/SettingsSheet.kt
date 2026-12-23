@@ -1,0 +1,305 @@
+package br.com.camera.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import br.com.camera.app.model.CameraSettings
+import br.com.camera.app.model.CaptureAspectRatio
+import br.com.camera.app.model.DeviceDiagnostics
+import br.com.camera.app.model.GridOverlayType
+import br.com.camera.app.ui.theme.CameraColors
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsSheet(
+    settings: CameraSettings,
+    diagnostics: DeviceDiagnostics,
+    onUpdate: (CameraSettings, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = CameraColors.SurfaceDark,
+        contentColor = CameraColors.TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Text(
+                text = "Configurações da câmera",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = CameraColors.TextPrimary
+            )
+            Spacer(Modifier.height(14.dp))
+
+            // Aspect ratio selector
+            Text("Proporção (use 4:3 para qualidade máxima)", color = CameraColors.TextSecondary, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                CaptureAspectRatio.entries.forEach { ar ->
+                    val selected = settings.aspectRatio == ar
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
+                            .clickable { onUpdate(settings.copy(aspectRatio = ar), true) }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (ar == CaptureAspectRatio.RATIO_4_3) "4:3 ★" else ar.label,
+                            color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // JPEG quality selector
+            Text("Qualidade JPEG", color = CameraColors.TextSecondary, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(92, 98, 100).forEach { q ->
+                    val selected = settings.jpegQuality == q
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
+                            .clickable { onUpdate(settings.copy(jpegQuality = q), true) }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "$q%",
+                            color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Grid selector
+            Text("Guia de Enquadramento", color = CameraColors.TextSecondary, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GridOverlayType.entries.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        row.forEach { grid ->
+                            val selected = settings.gridOverlay == grid
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (selected) CameraColors.AmberSoft else CameraColors.SurfaceElevated)
+                                    .border(
+                                        0.7.dp,
+                                        if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+                                        RoundedCornerShape(9.dp)
+                                    )
+                                    .clickable { onUpdate(settings.copy(gridOverlay = grid), false) }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = grid.label,
+                                    color = if (selected) CameraColors.Amber else CameraColors.TextPrimary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = CameraColors.GlassBorder)
+            Spacer(Modifier.height(8.dp))
+
+            SettingToggle(
+                title = "Assistente de Dicas ao Vivo",
+                subtitle = "Mostra orientações de luz, horizonte e pose no visor",
+                checked = settings.coachingEnabled
+            ) { onUpdate(settings.copy(coachingEnabled = it), false) }
+
+            SettingToggle(
+                title = "Exposição Automática Inteligente",
+                subtitle = "Evita céu estourado e melhora contra-luz automaticamente",
+                checked = settings.smartAutoEv
+            ) { onUpdate(settings.copy(smartAutoEv = it), false) }
+
+            SettingToggle(
+                title = "Motor Inteligente G99 (pós-foto)",
+                subtitle = "Aplica curva tonal, vibrância natural e nitidez na captura",
+                checked = settings.smartPostProcess
+            ) { onUpdate(settings.copy(smartPostProcess = it), false) }
+
+            SettingToggle(
+                title = "Salvar Original + Otimizada",
+                subtitle = "Guarda também a foto sem nenhum processamento",
+                checked = settings.saveOriginalToo
+            ) { onUpdate(settings.copy(saveOriginalToo = it), false) }
+
+            SettingToggle(
+                title = "Abrir Estúdio após fotografar",
+                subtitle = "Mostra nota da foto e Antes/Depois logo após o clique",
+                checked = settings.autoOpenStudio
+            ) { onUpdate(settings.copy(autoOpenStudio = it), false) }
+
+            SettingToggle(
+                title = "Nível Eletrônico (Horizonte)",
+                subtitle = "Fica verde quando o celular está reto",
+                checked = settings.showLevel
+            ) { onUpdate(settings.copy(showLevel = it), false) }
+
+            SettingToggle(
+                title = "Histograma ao Vivo",
+                subtitle = "Gráfico de exposição no canto do visor",
+                checked = settings.showHistogram
+            ) { onUpdate(settings.copy(showHistogram = it), false) }
+
+            SettingToggle(
+                title = "Vibração Tátil",
+                subtitle = "Feedback suave ao trocar modos e clicar",
+                checked = settings.hapticFeedback
+            ) { onUpdate(settings.copy(hapticFeedback = it), false) }
+
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = CameraColors.GlassBorder)
+            Spacer(Modifier.height(14.dp))
+
+            // Real Device Camera2 Diagnostics Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CameraColors.SurfaceElevated)
+                    .border(0.7.dp, CameraColors.Amber.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    .padding(14.dp)
+            ) {
+                Text(
+                    text = "Diagnóstico do Hardware",
+                    color = CameraColors.Amber,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(6.dp))
+                DiagRow("Aparelho", "${diagnostics.manufacturer} ${diagnostics.model} (Android ${diagnostics.androidVersion})")
+                DiagRow("Camera2 API", diagnostics.hardwareLevel)
+                DiagRow("Resolução Máx. JPEG", diagnostics.maxJpegResolution)
+                DiagRow("OIS (Estabilização)", if (diagnostics.supportsOis) "Suportado ✓" else "Não reportado")
+                DiagRow("Controle Manual ISO/Vel", if (diagnostics.supportsManualSensor) "Suportado ✓" else "Parcial (EV/WB)")
+                DiagRow("RAW / DNG", if (diagnostics.supportsRawDng) "Suportado ✓" else "Bloqueado pelo fabricante")
+                DiagRow(
+                    "Extensões Xiaomi",
+                    buildString {
+                        if (diagnostics.supportsHdrExtension) append("HDR ")
+                        if (diagnostics.supportsNightExtension) append("Noite ")
+                        if (diagnostics.supportsBokehExtension) append("Retrato ")
+                        if (isEmpty()) append("Motor próprio G99 ativo")
+                    }.trim()
+                )
+                if (diagnostics.availableLenses.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Lentes detectadas:", color = CameraColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    diagnostics.availableLenses.take(5).forEach { lens ->
+                        val ap = if (lens.aperture > 0f) String.format("f/%.2f", lens.aperture) else ""
+                        val ois = if (lens.supportsOis) "• OIS" else ""
+                        Text(
+                            text = "• ID ${lens.id}: ${lens.label} (${lens.maxJpegSize.width}×${lens.maxJpegSize.height}) $ap $ois",
+                            color = CameraColors.TextSecondary,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingToggle(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggle(!checked) }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = CameraColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = CameraColors.TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color(0xFF140D00),
+                checkedTrackColor = CameraColors.Amber
+            )
+        )
+    }
+}
+
+@Composable
+private fun DiagRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, color = CameraColors.TextSecondary, fontSize = 11.sp)
+        Text(value, color = CameraColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}

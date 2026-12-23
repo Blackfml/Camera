@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer lens ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F4F5F7"
+        android:strokeWidth="4.5"
+        android:pathData="M54,54m-28,0a28,28 0,1 1,56 0a28,28 0,1 1,-56 0" />
+    <!-- Inner aperture ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F5B041"
+        android:strokeWidth="2.8"
+        android:pathData="M54,54m-18,0a18,18 0,1 1,36 0a18,18 0,1 1,-36 0" />
+    <!-- Glass reflection dot -->
+    <path
+        android:fillColor="#2ED573"
+        android:pathData="M62,46m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+    <!-- Center iris -->
+    <path
+        android:fillColor="#0B0D12"
+        android:strokeColor="#F4F5F7"
+        android:strokeWidth="1.5"
+        android:pathData="M54,54m-9,0a9,9 0,1 1,18 0a9,9 0,1 1,-18 0" />
+    <!-- Amber top sensor dot -->
+    <path
+        android:fillColor="#F5B041"
+        android:pathData="M78,31m-3.2,0a3.2,3.2 0,1 1,6.4 0a3.2,3.2 0,1 1,-6.4 0" />
+</vector>
