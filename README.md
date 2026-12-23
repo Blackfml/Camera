@@ -2,6 +2,12 @@
 
 Aplicativo nativo Android de câmera inteligente e assistente de fotografia desenvolvido especialmente para extrair o máximo de qualidade do **Redmi Note 13 Pro 4G (MediaTek Helio G99-Ultra / Sensor 200MP ISOCELL HP3 com OIS)**, com dicas profissionais em tempo real inspiradas no estilo didático do Fabiano Martins / Editaí.
 
+## 📥 Downloads diretos (APKs prontos)
+
+- **[camera-v1.0.0-release.apk (2,2 MB — Recomendado)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.0.0-release.apk)** — versão otimizada com R8 e redução de recursos (mais leve e rápida no Helio G99).
+- **[camera-v1.0.0-debug-18mb.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.0.0-debug-18mb.apk)** — versão debug completa (sem minificação R8).
+
+
 ## Principais Recursos
 
 - **Assistente de Dicas ao Vivo (Coach Pro)**
