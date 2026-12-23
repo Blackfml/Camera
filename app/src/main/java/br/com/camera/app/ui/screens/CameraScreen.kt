@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -63,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import br.com.camera.app.model.CameraMode
-import br.com.camera.app.model.CaptureAspectRatio
 import br.com.camera.app.model.FlashOption
 import br.com.camera.app.model.GridOverlayType
 import br.com.camera.app.model.PhotoPreset
@@ -114,200 +113,114 @@ fun CameraScreen(
 
     val animatedFlash by animateFloatAsState(targetValue = flashAlpha, label = "shutterFlash")
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(CameraColors.Obsidian)
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
-        // === TOP QUICK BAR ===
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            IconButton(onClick = viewModel::cycleFlash) {
-                val icon = when (state.flash) {
-                    FlashOption.OFF -> Icons.Rounded.FlashOff
-                    FlashOption.AUTO -> Icons.Rounded.FlashAuto
-                    FlashOption.ON -> Icons.Rounded.FlashOn
-                }
-                Icon(
-                    imageVector = icon,
-                    contentDescription = "Flash",
-                    tint = if (state.flash == FlashOption.OFF) CameraColors.TextSecondary else CameraColors.Amber
-                )
-            }
-
-            IconButton(onClick = viewModel::cycleTimer) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Timer,
-                        contentDescription = "Timer",
-                        tint = if (state.timer.seconds > 0) CameraColors.Amber else CameraColors.TextSecondary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                    if (state.timer.seconds > 0) {
-                        Spacer(Modifier.width(2.dp))
-                        Text(
-                            text = state.timer.label,
-                            color = CameraColors.Amber,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
-            // App brand pill (minimal, refined!)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(CameraColors.SurfaceDark)
-                    .border(0.6.dp, CameraColors.GlassBorder, RoundedCornerShape(50))
-                    .clickable { viewModel.setSettingsSheetVisible(true) }
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(if (state.settings.smartPostProcess) CameraColors.Emerald else CameraColors.TextMuted)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "camera",
-                        color = CameraColors.TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.6.sp
-                    )
-                }
-            }
-
-            IconButton(onClick = viewModel::cycleGridOverlay) {
-                Icon(
-                    imageVector = Icons.Rounded.GridOn,
-                    contentDescription = "Grade",
-                    tint = if (state.settings.gridOverlay != GridOverlayType.NONE) CameraColors.Amber else CameraColors.TextSecondary
-                )
-            }
-
-            IconButton(onClick = { viewModel.setSettingsSheetVisible(true) }) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Configurações",
-                    tint = CameraColors.TextSecondary
-                )
-            }
-        }
-
-        // === LIVE VIEWFINDER AREA ===
-        val previewRatio = when (state.settings.aspectRatio) {
-            CaptureAspectRatio.RATIO_4_3 -> 3f / 4f
-            CaptureAspectRatio.RATIO_16_9 -> 9f / 16f
-            CaptureAspectRatio.RATIO_1_1 -> 1f
-        }
-
+        // === FULL-SCREEN LIVE VIEWFINDER (edge-to-edge, behind the controls) ===
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.Center
+                .fillMaxSize()
+                .pointerInput(state.minZoom, state.maxZoom) {
+                    detectTransformGestures { _, _, zoom, _ ->
+                        if (zoom != 1f) {
+                            viewModel.setZoom(state.currentZoom * zoom)
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { offset ->
+                            focusPoint = offset.x to offset.y
+                            focusVisible = true
+                            viewModel.tapToFocus(offset.x, offset.y, lock = false)
+                        },
+                        onLongPress = { offset ->
+                            focusPoint = offset.x to offset.y
+                            focusVisible = true
+                            viewModel.tapToFocus(offset.x, offset.y, lock = true)
+                        }
+                    )
+                }
         ) {
+            AndroidView(
+                factory = { ctx ->
+                    PreviewView(ctx).apply {
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        previewViewRef = this
+                        viewModel.initAndBind(lifecycleOwner, this)
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Composition Guides (Thirds / Golden / Symmetry / Portrait / Flat-lay)
+            CompositionGridOverlay(gridType = state.settings.gridOverlay)
+
+            // Live color profile preview (preset or Auto IA recipe computed from the scene)
+            if (state.settings.smartPostProcess) {
+                if (state.selectedPreset == PhotoPreset.AUTO_AI) {
+                    LiveRecipeTint(recipe = state.autoAiPreviewRecipe)
+                } else {
+                    LivePresetTint(preset = state.selectedPreset)
+                }
+            }
+
+            // Front camera ring light (soft AMOLED screen flash for night selfies)
+            val frontFlashOn = state.lensFacing == androidx.camera.core.CameraSelector.LENS_FACING_FRONT &&
+                (state.flash == FlashOption.ON || state.flash == FlashOption.AUTO)
+            if (frontFlashOn) {
+                FrontFlashRing(brightness = if (animatedFlash > 0.01f) 1f else 0.55f)
+            }
+
+            // Electronic Horizon Level
+            if (state.settings.showLevel) {
+                HorizonLevelOverlay(
+                    level = state.level,
+                    isFlatLayMode = state.settings.gridOverlay == GridOverlayType.FLAT_LAY
+                )
+            }
+
+            // Focus Reticle + vertical EV slider (tap to focus, then drag up/down to adjust exposure)
+            val fp = focusPoint
+            if (fp != null && (focusVisible || state.manual.focusLocked)) {
+                val evVal = state.manual.evIndex * state.manual.evStep
+                val evLabel = if (evVal != 0f) String.format("%+.1f EV", evVal) else null
+                FocusReticle(
+                    x = fp.first,
+                    y = fp.second,
+                    locked = state.manual.focusLocked,
+                    evText = evLabel
+                )
+                FocusEvSlider(
+                    x = fp.first,
+                    y = fp.second,
+                    evIndex = state.manual.evIndex,
+                    evMin = state.manual.evMinIndex,
+                    evMax = state.manual.evMaxIndex,
+                    evStep = state.manual.evStep,
+                    onEvChange = viewModel::setEvIndex
+                )
+            }
+        }
+
+        // === UI CHROME OVERLAY (sits on top of the preview) ===
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            // Reserve room for the top quick bar
+            Spacer(Modifier.height(56.dp))
+
+            // Framing overlays between the bars (empty areas let taps reach the preview below)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(previewRatio, matchHeightConstraintsFirst = true)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color.Black)
-                    .pointerInput(state.minZoom, state.maxZoom) {
-                        detectTransformGestures { _, _, zoom, _ ->
-                            if (zoom != 1f) {
-                                viewModel.setZoom(state.currentZoom * zoom)
-                            }
-                        }
-                    }
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = { offset ->
-                                focusPoint = offset.x to offset.y
-                                focusVisible = true
-                                viewModel.tapToFocus(offset.x, offset.y, lock = false)
-                            },
-                            onLongPress = { offset ->
-                                focusPoint = offset.x to offset.y
-                                focusVisible = true
-                                viewModel.tapToFocus(offset.x, offset.y, lock = true)
-                            }
-                        )
-                    }
+                    .weight(1f)
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        PreviewView(ctx).apply {
-                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                            scaleType = PreviewView.ScaleType.FILL_CENTER
-                            previewViewRef = this
-                            viewModel.initAndBind(lifecycleOwner, this)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // Composition Guides (Thirds / Golden / Symmetry / Portrait / Flat-lay)
-                CompositionGridOverlay(gridType = state.settings.gridOverlay)
-
-                // Live color profile preview (preset or Auto IA recipe computed from the scene)
-                if (state.settings.smartPostProcess) {
-                    if (state.selectedPreset == PhotoPreset.AUTO_AI) {
-                        LiveRecipeTint(recipe = state.autoAiPreviewRecipe)
-                    } else {
-                        LivePresetTint(preset = state.selectedPreset)
-                    }
-                }
-
-                // Front camera ring light (soft AMOLED screen flash for night selfies)
-                val frontFlashOn = state.lensFacing == androidx.camera.core.CameraSelector.LENS_FACING_FRONT &&
-                    (state.flash == FlashOption.ON || state.flash == FlashOption.AUTO)
-                if (frontFlashOn) {
-                    FrontFlashRing(brightness = if (animatedFlash > 0.01f) 1f else 0.55f)
-                }
-
-                // Electronic Horizon Level
-                if (state.settings.showLevel) {
-                    HorizonLevelOverlay(
-                        level = state.level,
-                        isFlatLayMode = state.settings.gridOverlay == GridOverlayType.FLAT_LAY
-                    )
-                }
-
-                // Focus Reticle + vertical EV slider (tap to focus, then drag up/down to adjust exposure)
-                val fp = focusPoint
-                if (fp != null && (focusVisible || state.manual.focusLocked)) {
-                    val evVal = state.manual.evIndex * state.manual.evStep
-                    val evLabel = if (evVal != 0f) String.format("%+.1f EV", evVal) else null
-                    FocusReticle(
-                        x = fp.first,
-                        y = fp.second,
-                        locked = state.manual.focusLocked,
-                        evText = evLabel
-                    )
-                    FocusEvSlider(
-                        x = fp.first,
-                        y = fp.second,
-                        evIndex = state.manual.evIndex,
-                        evMin = state.manual.evMinIndex,
-                        evMax = state.manual.evMaxIndex,
-                        evStep = state.manual.evStep,
-                        onEvChange = viewModel::setEvIndex
-                    )
-                }
-
                 // Mini Live Histogram (optional)
                 if (state.settings.showHistogram) {
                     MiniHistogram(
@@ -329,11 +242,11 @@ fun CameraScreen(
                         onOpenFullGuide = viewModel::openTipsLibrary,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 12.dp, start = 10.dp, end = 10.dp)
+                            .padding(top = 8.dp, start = 10.dp, end = 10.dp)
                     )
                 }
 
-                // Zoom selector pills floating at bottom center of viewfinder
+                // Zoom selector pills floating above the bottom deck
                 ZoomPillsRow(
                     currentZoom = state.currentZoom,
                     minZoom = state.minZoom,
@@ -416,236 +329,348 @@ fun CameraScreen(
                         }
                     }
                 }
+            }
 
-                // Timer countdown big indicator
-                if (state.countdownRemaining > 0) {
+            // === EXPANDABLE PRESET OR PRO CONTROLS STRIP ===
+            AnimatedVisibility(visible = state.showPresetStrip) {
+                PresetCarouselBar(
+                    selectedPreset = state.selectedPreset,
+                    onSelect = viewModel::selectPreset
+                )
+            }
+            AnimatedVisibility(visible = state.showProSliders) {
+                ProControlsBar(
+                    manual = state.manual,
+                    isoRange = state.isoRange,
+                    shutterRangeNs = state.shutterRangeNs,
+                    supportsManualSensor = state.supportsManualSensor,
+                    onEvChange = viewModel::setEvIndex,
+                    onIsoChange = viewModel::setManualIso,
+                    onShutterChange = viewModel::setManualShutter,
+                    onWbChange = viewModel::setWbMode,
+                    onReset = viewModel::resetManualSettings
+                )
+            }
+
+            // === BOTTOM DECK: MODES + SHUTTER + ACTIONS (overlaid on preview with gradient scrim) ===
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.14f to Color.Black.copy(alpha = 0.78f),
+                            1f to Color.Black.copy(alpha = 0.95f)
+                        )
+                    )
+                    .blockTouchesBehind()
+                    .navigationBarsPadding()
+                    .padding(top = 6.dp, bottom = 10.dp)
+            ) {
+                // Mode Switcher Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CameraMode.entries.forEach { mode ->
+                        val selected = state.mode == mode
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { viewModel.setMode(mode) }
+                                .padding(horizontal = 13.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = mode.label,
+                                color = if (selected) CameraColors.Amber else CameraColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                letterSpacing = 0.6.sp
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(width = if (selected) 16.dp else 0.dp, height = 2.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(CameraColors.Amber)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                // Secondary utility bar (Presets, Pro sliders, Tips Library)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MiniToolButton(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = state.selectedPreset.label,
+                        active = state.showPresetStrip,
+                        onClick = viewModel::togglePresetStrip
+                    )
+                    MiniToolButton(
+                        icon = Icons.Rounded.Tune,
+                        label = "Ajustes",
+                        active = state.showProSliders,
+                        onClick = viewModel::toggleProSliders
+                    )
+                    MiniToolButton(
+                        icon = Icons.Rounded.Lightbulb,
+                        label = "Dicas Pro",
+                        active = false,
+                        onClick = viewModel::openTipsLibrary
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                // Main Shutter Row: Gallery/Studio | SHUTTER | Flip Lens
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 32.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Last photo thumbnail -> opens Editaí-inspired Studio!
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.25f)),
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(CameraColors.SurfaceElevated)
+                            .border(1.dp, CameraColors.GlassBorder, RoundedCornerShape(14.dp))
+                            .clickable { viewModel.openStudioForLastPhoto() },
                         contentAlignment = Alignment.Center
                     ) {
+                        val bmp = state.lastThumbBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Estúdio",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = "Galeria",
+                                tint = CameraColors.TextSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+
+                    // Tactile Shutter Button
+                    val shutterScale by animateFloatAsState(
+                        targetValue = if (state.isCapturing) 0.88f else 1f,
+                        label = "shutterScale"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(78.dp)
+                            .scale(shutterScale)
+                            .clip(CircleShape)
+                            .border(3.5.dp, Color.White, CircleShape)
+                            .clickable { viewModel.onShutterClicked() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (state.countdownRemaining > 0) CameraColors.Danger
+                                    else Color.White
+                                )
+                        )
+                    }
+
+                    // Lens Flip button
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(CameraColors.SurfaceElevated)
+                            .border(0.8.dp, CameraColors.GlassBorder, CircleShape)
+                            .clickable { viewModel.switchLens() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cameraswitch,
+                            contentDescription = "Virar câmera",
+                            tint = CameraColors.TextPrimary,
+                            modifier = Modifier.size(25.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // === TOP QUICK BAR (overlaid on preview with gradient scrim) ===
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.66f),
+                        0.72f to Color.Black.copy(alpha = 0.26f),
+                        1f to Color.Transparent
+                    )
+                )
+                .statusBarsPadding()
+                .blockTouchesBehind()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(onClick = viewModel::cycleFlash) {
+                val icon = when (state.flash) {
+                    FlashOption.OFF -> Icons.Rounded.FlashOff
+                    FlashOption.AUTO -> Icons.Rounded.FlashAuto
+                    FlashOption.ON -> Icons.Rounded.FlashOn
+                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = "Flash",
+                    tint = if (state.flash == FlashOption.OFF) CameraColors.TextSecondary else CameraColors.Amber
+                )
+            }
+
+            IconButton(onClick = viewModel::cycleTimer) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Timer,
+                        contentDescription = "Timer",
+                        tint = if (state.timer.seconds > 0) CameraColors.Amber else CameraColors.TextSecondary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    if (state.timer.seconds > 0) {
+                        Spacer(Modifier.width(2.dp))
                         Text(
-                            text = state.countdownRemaining.toString(),
-                            color = Color.White,
-                            fontSize = 84.sp,
+                            text = state.timer.label,
+                            color = CameraColors.Amber,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
+            }
 
-                // Shutter flash pulse
-                if (animatedFlash > 0.01f) {
+            // App brand pill (minimal, refined!)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(CameraColors.SurfaceDark)
+                    .border(0.6.dp, CameraColors.GlassBorder, RoundedCornerShape(50))
+                    .clickable { viewModel.setSettingsSheetVisible(true) }
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.White.copy(alpha = animatedFlash))
-                    )
-                }
-
-                // Processing indicator pill
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = state.isProcessing,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier.align(Alignment.Center)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0xD80A0D12))
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            color = CameraColors.Amber,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "Otimizando foto...",
-                            color = CameraColors.TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-        }
-
-        // === EXPANDABLE PRESET OR PRO CONTROLS STRIP ===
-        AnimatedVisibility(visible = state.showPresetStrip) {
-            PresetCarouselBar(
-                selectedPreset = state.selectedPreset,
-                onSelect = viewModel::selectPreset
-            )
-        }
-        AnimatedVisibility(visible = state.showProSliders) {
-            ProControlsBar(
-                manual = state.manual,
-                isoRange = state.isoRange,
-                shutterRangeNs = state.shutterRangeNs,
-                supportsManualSensor = state.supportsManualSensor,
-                onEvChange = viewModel::setEvIndex,
-                onIsoChange = viewModel::setManualIso,
-                onShutterChange = viewModel::setManualShutter,
-                onWbChange = viewModel::setWbMode,
-                onReset = viewModel::resetManualSettings
-            )
-        }
-
-        // === BOTTOM DECK: MODES + SHUTTER + ACTIONS ===
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(CameraColors.Obsidian)
-                .padding(top = 8.dp, bottom = 12.dp)
-        ) {
-            // Mode Switcher Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CameraMode.entries.forEach { mode ->
-                    val selected = state.mode == mode
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { viewModel.setMode(mode) }
-                            .padding(horizontal = 13.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = mode.label,
-                            color = if (selected) CameraColors.Amber else CameraColors.TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            letterSpacing = 0.6.sp
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(width = if (selected) 16.dp else 0.dp, height = 2.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(CameraColors.Amber)
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Secondary utility bar (Presets, Pro sliders, Tips Library)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MiniToolButton(
-                    icon = Icons.Rounded.AutoAwesome,
-                    label = state.selectedPreset.label,
-                    active = state.showPresetStrip,
-                    onClick = viewModel::togglePresetStrip
-                )
-                MiniToolButton(
-                    icon = Icons.Rounded.Tune,
-                    label = "Ajustes",
-                    active = state.showProSliders,
-                    onClick = viewModel::toggleProSliders
-                )
-                MiniToolButton(
-                    icon = Icons.Rounded.Lightbulb,
-                    label = "Dicas Pro",
-                    active = false,
-                    onClick = viewModel::openTipsLibrary
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            // Main Shutter Row: Gallery/Studio | SHUTTER | Flip Lens
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 32.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Last photo thumbnail -> opens Editaí-inspired Studio!
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(CameraColors.SurfaceElevated)
-                        .border(1.dp, CameraColors.GlassBorder, RoundedCornerShape(14.dp))
-                        .clickable { viewModel.openStudioForLastPhoto() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    val bmp = state.lastThumbBitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Estúdio",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.PhotoLibrary,
-                            contentDescription = "Galeria",
-                            tint = CameraColors.TextSecondary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-
-                // Tactile Shutter Button
-                val shutterScale by animateFloatAsState(
-                    targetValue = if (state.isCapturing) 0.88f else 1f,
-                    label = "shutterScale"
-                )
-                Box(
-                    modifier = Modifier
-                        .size(78.dp)
-                        .scale(shutterScale)
-                        .clip(CircleShape)
-                        .border(3.5.dp, Color.White, CircleShape)
-                        .clickable { viewModel.onShutterClicked() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (state.countdownRemaining > 0) CameraColors.Danger
-                                else Color.White
-                            )
+                            .background(if (state.settings.smartPostProcess) CameraColors.Emerald else CameraColors.TextMuted)
                     )
-                }
-
-                // Lens Flip button
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(CameraColors.SurfaceElevated)
-                        .border(0.8.dp, CameraColors.GlassBorder, CircleShape)
-                        .clickable { viewModel.switchLens() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Cameraswitch,
-                        contentDescription = "Virar câmera",
-                        tint = CameraColors.TextPrimary,
-                        modifier = Modifier.size(25.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "camera",
+                        color = CameraColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp
                     )
                 }
             }
+
+            IconButton(onClick = viewModel::cycleGridOverlay) {
+                Icon(
+                    imageVector = Icons.Rounded.GridOn,
+                    contentDescription = "Grade",
+                    tint = if (state.settings.gridOverlay != GridOverlayType.NONE) CameraColors.Amber else CameraColors.TextSecondary
+                )
+            }
+
+            IconButton(onClick = { viewModel.setSettingsSheetVisible(true) }) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Configurações",
+                    tint = CameraColors.TextSecondary
+                )
+            }
+        }
+
+        // Timer countdown big indicator
+        if (state.countdownRemaining > 0) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.25f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = state.countdownRemaining.toString(),
+                    color = Color.White,
+                    fontSize = 84.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Shutter flash pulse
+        if (animatedFlash > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = animatedFlash))
+            )
+        }
+
+        // Processing indicator pill
+        AnimatedVisibility(
+            visible = state.isProcessing,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xD80A0D12))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = CameraColors.Amber,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Otimizando foto...",
+                    color = CameraColors.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+/** Keeps taps on the chrome (top bar / bottom deck) from reaching the viewfinder below. */
+private fun Modifier.blockTouchesBehind(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            awaitPointerEvent()
         }
     }
 }

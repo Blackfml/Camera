@@ -4,11 +4,13 @@ Aplicativo nativo Android de câmera inteligente e assistente de fotografia dese
 
 ## 📥 Downloads diretos (APKs prontos)
 
-- **[camera-v1.1.0-debug.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.1.0-debug.apk)** — **mais recente**: Auto IA por cena, Estúdio honesto com salvamento automático, preview/HUD do Auto IA e novos controles.
-- **[camera-v1.0.0-release.apk (2,2 MB — Recomendado)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.0.0-release.apk)** — versão otimizada com R8 e redução de recursos (mais leve e rápida no Helio G99).
-- **[camera-v1.0.0-debug-18mb.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.0.0-debug-18mb.apk)** — versão debug anterior (sem os recursos da v1.1.0).
+- **[camera-v1.1.1-debug.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.1.1-debug.apk)** — **mais recente**: preview em tela cheia (bem maior) + Auto IA por cena, Estúdio com salvamento automático, HUD do Auto IA e novos controles.
+- **[camera-release.apk (2,2 MB — Recomendado)](https://github.com/Blackfml/Camera/releases/latest/download/camera-release.apk)** — versão otimizada com R8, gerada automaticamente pelo GitHub Actions na release mais recente.
+- **[camera-v1.0.0-release.apk (2,2 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.0.0-release.apk)** — versão estável anterior.
 
-## ✨ Novidades da v1.1.0
+## ✨ Novidades da v1.1
+
+- **Preview em tela cheia (v1.1.1)**: o viewfinder agora ocupa toda a tela atrás dos controles, com degradês no topo e na base para leitura — muito maior que a janela 4:3 anterior. O deck inferior também ficou mais compacto.
 
 - **Auto IA por cena de verdade**: a receita é recalibrada na cena real da foto capturada (pouca luz, contra-luz, sol forte, paisagem, comida, retrato, lente embaçada), com correção de exposição, balanço de branco, dehaze, claridade, saturação/vibrância, proteção de tons de pele e recuperação de realces.
 - **Prévia ao vivo do Auto IA no visor**: tinta sutil de cor em tempo real + chip no HUD mostrando a cena detectada e os ajustes previstos (ex.: `Auto IA · Paisagem · −Névoa`).
