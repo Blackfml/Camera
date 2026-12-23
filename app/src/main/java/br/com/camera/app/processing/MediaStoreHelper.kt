@@ -109,6 +109,43 @@ object MediaStoreHelper {
         }.getOrNull()
     }
 
+    /**
+     * Overwrites an existing MediaStore image in place (used by Studio auto-save so edits
+     * never spam the gallery with duplicate copies).
+     */
+    fun overwriteJpegInGallery(
+        context: Context,
+        uri: Uri,
+        bitmap: Bitmap,
+        quality: Int = 98
+    ): Boolean {
+        return runCatching {
+            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(85, 100), out)
+            } != null
+        }.getOrDefault(false)
+    }
+
+    fun loadSampledBitmapFromFile(path: String, maxDim: Int = 1920): Bitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sampleSize = 1
+            while (bounds.outWidth / sampleSize > maxDim || bounds.outHeight / sampleSize > maxDim) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val raw = BitmapFactory.decodeFile(path, opts) ?: return null
+            val oriented = ImageEnhancer.applyExifOrientation(raw, path)
+            if (oriented !== raw) raw.recycle()
+            oriented
+        }.getOrNull()
+    }
+
     fun loadLatestGalleryThumbnail(context: Context): Pair<Uri, Bitmap>? {
         return runCatching {
             val projection = arrayOf(MediaStore.Images.Media._ID)

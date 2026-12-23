@@ -23,7 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Search
@@ -86,7 +86,7 @@ fun TipsLibraryScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = viewModel::openCameraScreen) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = "Voltar", tint = CameraColors.TextPrimary)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = CameraColors.TextPrimary)
             }
             Column {
                 Text(

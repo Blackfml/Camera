@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -176,5 +177,20 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         viewModel.stopSensors()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        // Volume (+/−) as shutter button
+        return if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val st = viewModel.state.value
+            if (st.screen == AppScreen.CAMERA && st.isCameraReady) {
+                viewModel.onShutterClicked()
+                true
+            } else {
+                super.onKeyDown(keyCode, event)
+            }
+        } else {
+            super.onKeyDown(keyCode, event)
+        }
     }
 }

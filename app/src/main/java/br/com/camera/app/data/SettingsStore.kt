@@ -10,8 +10,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import br.com.camera.app.model.CameraSettings
 import br.com.camera.app.model.CaptureAspectRatio
+import br.com.camera.app.model.EnhancementRecipe
 import br.com.camera.app.model.GridOverlayType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "camera_settings")
@@ -31,7 +33,49 @@ class SettingsStore(private val context: Context) {
         val AUTO_OPEN_STUDIO = booleanPreferencesKey("auto_open_studio")
         val HAPTICS = booleanPreferencesKey("haptic_feedback")
         val SHUTTER_SOUND = booleanPreferencesKey("shutter_sound")
+        val MIRROR_FRONT = booleanPreferencesKey("mirror_front")
+        val SIGNATURE_STAMP = booleanPreferencesKey("signature_stamp")
+        val VOICE_COACHING = booleanPreferencesKey("voice_coaching")
+        val AUTO_LEVEL_CAPTURE = booleanPreferencesKey("auto_level_capture")
+        val SMART_AUTO_CAPTURE = booleanPreferencesKey("smart_auto_capture")
+        val FAVORITE_RECIPES = stringPreferencesKey("favorite_recipes")
     }
+
+    private data class FavoriteEntry(val name: String, val recipe: EnhancementRecipe)
+
+    private fun serializeRecipe(r: EnhancementRecipe): String = listOf(
+        r.exposureEv, r.contrast, r.highlights, r.shadows, r.saturation,
+        r.vibrance, r.temperature, r.tint, r.sharpness, r.vignette,
+        r.grain, r.dehaze, r.clarity, r.hueTarget, r.hueSat, r.hueLum
+    ).joinToString(",") { String.format("%.4f", it) }
+
+    private fun deserializeRecipe(s: String): EnhancementRecipe? {
+        val parts = s.split(",").mapNotNull { it.trim().toFloatOrNull() }
+        if (parts.size < 16) return null
+        return EnhancementRecipe(
+            exposureEv = parts[0], contrast = parts[1], highlights = parts[2],
+            shadows = parts[3], saturation = parts[4], vibrance = parts[5],
+            temperature = parts[6], tint = parts[7], sharpness = parts[8],
+            vignette = parts[9], grain = parts[10], dehaze = parts[11],
+            clarity = parts[12], hueTarget = parts[13], hueSat = parts[14],
+            hueLum = parts[15]
+        )
+    }
+
+    private fun serializeFavorites(entries: List<FavoriteEntry>): String =
+        entries.joinToString("||") { entry ->
+            "${entry.name}::${serializeRecipe(entry.recipe)}"
+        }
+
+    private fun deserializeFavorites(s: String): List<FavoriteEntry> =
+        if (s.isBlank()) emptyList()
+        else s.split("||").mapNotNull { raw ->
+            val idx = raw.indexOf("::")
+            if (idx <= 0) return@mapNotNull null
+            val name = raw.substring(0, idx)
+            val recipe = deserializeRecipe(raw.substring(idx + 2))
+            if (recipe == null) null else FavoriteEntry(name, recipe)
+        }
 
     val settingsFlow: Flow<CameraSettings> = context.settingsDataStore.data.map { prefs ->
         CameraSettings(
@@ -48,7 +92,12 @@ class SettingsStore(private val context: Context) {
             jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 98,
             autoOpenStudio = prefs[Keys.AUTO_OPEN_STUDIO] ?: false,
             hapticFeedback = prefs[Keys.HAPTICS] ?: true,
-            shutterSound = prefs[Keys.SHUTTER_SOUND] ?: false
+            shutterSound = prefs[Keys.SHUTTER_SOUND] ?: false,
+            mirrorFront = prefs[Keys.MIRROR_FRONT] ?: true,
+            signatureStamp = prefs[Keys.SIGNATURE_STAMP] ?: false,
+            voiceCoaching = prefs[Keys.VOICE_COACHING] ?: false,
+            autoLevelCapture = prefs[Keys.AUTO_LEVEL_CAPTURE] ?: false,
+            smartAutoCapture = prefs[Keys.SMART_AUTO_CAPTURE] ?: false
         )
     }
 
@@ -66,6 +115,36 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.AUTO_OPEN_STUDIO] = settings.autoOpenStudio
             prefs[Keys.HAPTICS] = settings.hapticFeedback
             prefs[Keys.SHUTTER_SOUND] = settings.shutterSound
+            prefs[Keys.MIRROR_FRONT] = settings.mirrorFront
+            prefs[Keys.SIGNATURE_STAMP] = settings.signatureStamp
+            prefs[Keys.VOICE_COACHING] = settings.voiceCoaching
+            prefs[Keys.AUTO_LEVEL_CAPTURE] = settings.autoLevelCapture
+            prefs[Keys.SMART_AUTO_CAPTURE] = settings.smartAutoCapture
+        }
+    }
+
+    /** Persists a named favorite recipe, dropping the oldest if over the limit. */
+    suspend fun saveFavoriteRecipe(name: String, recipe: EnhancementRecipe) {
+        context.settingsDataStore.edit { prefs ->
+            val current = deserializeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty())
+            val updated = (listOf(FavoriteEntry(name, recipe)) + current.filter { it.name != name })
+                .take(6)
+            prefs[Keys.FAVORITE_RECIPES] = serializeFavorites(updated)
+        }
+    }
+
+    /** Loads saved favorite recipes (name -> recipe). */
+    suspend fun loadFavoriteRecipes(): List<Pair<String, EnhancementRecipe>> =
+        context.settingsDataStore.data.map { prefs ->
+            deserializeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty()).map { it.name to it.recipe }
+        }.first()
+
+    /** Removes a saved favorite recipe by name. */
+    suspend fun deleteFavoriteRecipe(name: String) {
+        context.settingsDataStore.edit { prefs ->
+            val current = deserializeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty())
+                .filter { it.name != name }
+            prefs[Keys.FAVORITE_RECIPES] = serializeFavorites(current)
         }
     }
 }

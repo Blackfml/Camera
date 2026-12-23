@@ -196,6 +196,36 @@ fun SettingsSheet(
             ) { onUpdate(settings.copy(showLevel = it), false) }
 
             SettingToggle(
+                title = "Espelhar câmera frontal",
+                subtitle = "Salva a selfie espelhada (como no espelho), padrão das redes sociais",
+                checked = settings.mirrorFront
+            ) { onUpdate(settings.copy(mirrorFront = it), false) }
+
+            SettingToggle(
+                title = "Assinatura Leica/Xiaomi",
+                subtitle = "Rodapé discreto na foto com lente, f/1.65, ISO e velocidade",
+                checked = settings.signatureStamp
+            ) { onUpdate(settings.copy(signatureStamp = it), false) }
+
+            SettingToggle(
+                title = "Dicas por voz (PT-BR)",
+                subtitle = "Fala baixinho enquanto você se posiciona (selfie, tripé, poses)",
+                checked = settings.voiceCoaching
+            ) { onUpdate(settings.copy(voiceCoaching = it), false) }
+
+            SettingToggle(
+                title = "Endireitar horizonte na captura",
+                subtitle = "Auto-Level: se você clicar inclinado, o app endireita na hora",
+                checked = settings.autoLevelCapture
+            ) { onUpdate(settings.copy(autoLevelCapture = it), false) }
+
+            SettingToggle(
+                title = "Disparo Automático Inteligente",
+                subtitle = "Quando rosto enquadrado, mão firme e nível verde por 1s, dispara sozinho",
+                checked = settings.smartAutoCapture
+            ) { onUpdate(settings.copy(smartAutoCapture = it), false) }
+
+            SettingToggle(
                 title = "Histograma ao Vivo",
                 subtitle = "Gráfico de exposição no canto do visor",
                 checked = settings.showHistogram

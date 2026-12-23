@@ -21,7 +21,14 @@ enum class GridOverlayType(val label: String) {
     THIRDS("Terços 3×3"),
     GOLDEN_SPIRAL("Proporção Áurea"),
     SYMMETRY("Simetria"),
-    PORTRAIT("Retrato"),
+    PORTRAIT("Rosto"),
+    MEDIUM_FEMALE("Meio corpo"),
+    MEDIUM_MALE("Meio corpo M"),
+    FULL_BODY("Corpo inteiro"),
+    COUPLE("Casal"),
+    SELFIE_MIRROR("Selfie espelho"),
+    PRODUCT("Produto"),
+    FOOD_PLATE("Prato de comida"),
     FLAT_LAY("Mesa / Comida")
 }
 
@@ -74,16 +81,18 @@ enum class PhotoPreset(
         subtitle = "Adapta luz, cor e nitidez conforme a cena",
         baseRecipe = EnhancementRecipe(
             exposureEv = 0f,
-            contrast = 0.08f,
-            highlights = -0.10f,
-            shadows = 0.14f,
-            saturation = 0.04f,
-            vibrance = 0.16f,
+            contrast = 0.12f,
+            highlights = -0.16f,
+            shadows = 0.18f,
+            saturation = 0.05f,
+            vibrance = 0.22f,
             temperature = 0.02f,
             tint = 0f,
-            sharpness = 0.22f,
-            vignette = 0.05f,
-            grain = 0f
+            sharpness = 0.26f,
+            vignette = 0.06f,
+            grain = 0f,
+            dehaze = 0.10f,
+            clarity = 0.09f
         )
     ),
     NATURAL_PRO(
@@ -210,7 +219,12 @@ data class EnhancementRecipe(
     val tint: Float = 0f,            // -0.5 (green) .. +0.5 (magenta)
     val sharpness: Float = 0f,       // 0.0 .. +0.8
     val vignette: Float = 0f,        // 0.0 .. +0.6
-    val grain: Float = 0f            // 0.0 .. +0.5
+    val grain: Float = 0f,           // 0.0 .. +0.5
+    val dehaze: Float = 0f,          // 0.0 .. +0.8 (removes gray/mist)
+    val clarity: Float = 0f,         // -0.5 .. +0.5 (local micro-contrast)
+    val hueTarget: Float = 0f,       // -1.0 .. +1.0 hue selector (0=off/skin, 0.66=green, 0.22=sky blue)
+    val hueSat: Float = 0f,          // -0.5 .. +0.5 selective saturation on hueTarget
+    val hueLum: Float = 0f           // -0.5 .. +0.5 selective luminance on hueTarget
 )
 
 data class LiveAnalysis(
@@ -332,7 +346,12 @@ data class CameraSettings(
     val jpegQuality: Int = 98,
     val autoOpenStudio: Boolean = false,
     val hapticFeedback: Boolean = true,
-    val shutterSound: Boolean = false
+    val shutterSound: Boolean = false,
+    val mirrorFront: Boolean = true,
+    val signatureStamp: Boolean = false,
+    val voiceCoaching: Boolean = false,
+    val autoLevelCapture: Boolean = false,
+    val smartAutoCapture: Boolean = false
 )
 
 data class LensInfoItem(

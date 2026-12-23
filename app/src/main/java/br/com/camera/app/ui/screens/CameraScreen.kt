@@ -67,12 +67,17 @@ import br.com.camera.app.model.CaptureAspectRatio
 import br.com.camera.app.model.FlashOption
 import br.com.camera.app.model.GridOverlayType
 import br.com.camera.app.model.PhotoPreset
+import br.com.camera.app.model.SceneType
 import br.com.camera.app.ui.CameraUiState
 import br.com.camera.app.ui.CameraViewModel
 import br.com.camera.app.ui.components.CoachHud
 import br.com.camera.app.ui.components.CompositionGridOverlay
+import br.com.camera.app.ui.components.FocusEvSlider
 import br.com.camera.app.ui.components.FocusReticle
+import br.com.camera.app.ui.components.FrontFlashRing
 import br.com.camera.app.ui.components.HorizonLevelOverlay
+import br.com.camera.app.ui.components.LivePresetTint
+import br.com.camera.app.ui.components.LiveRecipeTint
 import br.com.camera.app.ui.components.MiniHistogram
 import br.com.camera.app.ui.components.PresetCarouselBar
 import br.com.camera.app.ui.components.ProControlsBar
@@ -257,6 +262,22 @@ fun CameraScreen(
                 // Composition Guides (Thirds / Golden / Symmetry / Portrait / Flat-lay)
                 CompositionGridOverlay(gridType = state.settings.gridOverlay)
 
+                // Live color profile preview (preset or Auto IA recipe computed from the scene)
+                if (state.settings.smartPostProcess) {
+                    if (state.selectedPreset == PhotoPreset.AUTO_AI) {
+                        LiveRecipeTint(recipe = state.autoAiPreviewRecipe)
+                    } else {
+                        LivePresetTint(preset = state.selectedPreset)
+                    }
+                }
+
+                // Front camera ring light (soft AMOLED screen flash for night selfies)
+                val frontFlashOn = state.lensFacing == androidx.camera.core.CameraSelector.LENS_FACING_FRONT &&
+                    (state.flash == FlashOption.ON || state.flash == FlashOption.AUTO)
+                if (frontFlashOn) {
+                    FrontFlashRing(brightness = if (animatedFlash > 0.01f) 1f else 0.55f)
+                }
+
                 // Electronic Horizon Level
                 if (state.settings.showLevel) {
                     HorizonLevelOverlay(
@@ -265,7 +286,7 @@ fun CameraScreen(
                     )
                 }
 
-                // Focus Reticle
+                // Focus Reticle + vertical EV slider (tap to focus, then drag up/down to adjust exposure)
                 val fp = focusPoint
                 if (fp != null && (focusVisible || state.manual.focusLocked)) {
                     val evVal = state.manual.evIndex * state.manual.evStep
@@ -275,6 +296,15 @@ fun CameraScreen(
                         y = fp.second,
                         locked = state.manual.focusLocked,
                         evText = evLabel
+                    )
+                    FocusEvSlider(
+                        x = fp.first,
+                        y = fp.second,
+                        evIndex = state.manual.evIndex,
+                        evMin = state.manual.evMinIndex,
+                        evMax = state.manual.evMaxIndex,
+                        evStep = state.manual.evStep,
+                        onEvChange = viewModel::setEvIndex
                     )
                 }
 
@@ -314,15 +344,52 @@ fun CameraScreen(
                         .padding(bottom = 12.dp)
                 )
 
-                // Active Preset badge (bottom-right when not default)
-                if (state.selectedPreset != PhotoPreset.AUTO_AI || state.manual.evIndex != 0) {
+                // Active Preset / Auto IA badge (bottom-right)
+                val autoRecipe = state.autoAiPreviewRecipe
+                val autoHints = buildList {
+                    if (state.analysis.scene != SceneType.BALANCED) add(state.analysis.scene.label)
+                    if (autoRecipe.dehaze > 0.12f) add("−Névoa")
+                    if (autoRecipe.exposureEv > 0.05f) add("+Luz") else if (autoRecipe.exposureEv < -0.05f) add("−Luz")
+                    if (autoRecipe.vibrance > 0.24f) add("+Cor")
+                    if (autoRecipe.shadows > 0.28f) add("+Sombras")
+                    if (autoRecipe.highlights < -0.22f) add("−Realces")
+                    if (autoRecipe.temperature > 0.08f) add("Quente") else if (autoRecipe.temperature < -0.06f) add("Frio")
+                }
+                if (state.selectedPreset != PhotoPreset.AUTO_AI || state.manual.evIndex != 0 || state.settings.smartPostProcess) {
                     Column(
                         horizontalAlignment = Alignment.End,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(10.dp)
                     ) {
+                        if (state.selectedPreset == PhotoPreset.AUTO_AI && state.settings.smartPostProcess) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(CameraColors.AmberSoft)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = CameraColors.Amber,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = if (autoHints.isEmpty()) "Auto IA"
+                                    else "Auto IA · ${autoHints.take(2).joinToString(" · ")}",
+                                    color = CameraColors.Amber,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                         if (state.manual.evIndex != 0) {
+                            if (state.selectedPreset == PhotoPreset.AUTO_AI && state.settings.smartPostProcess) {
+                                Spacer(Modifier.height(4.dp))
+                            }
                             Text(
                                 text = String.format("%+.1f EV", state.manual.evIndex * state.manual.evStep),
                                 color = CameraColors.Amber,
@@ -335,7 +402,7 @@ fun CameraScreen(
                             )
                         }
                         if (state.selectedPreset != PhotoPreset.AUTO_AI) {
-                            Spacer(Modifier.height(4.dp))
+                            if (state.manual.evIndex != 0) Spacer(Modifier.height(4.dp))
                             Text(
                                 text = state.selectedPreset.label,
                                 color = CameraColors.TextPrimary,

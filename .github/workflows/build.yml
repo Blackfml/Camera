@@ -1,0 +1,64 @@
+name: Build APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Grant gradle permission
+        run: chmod +x gradlew || true
+
+      - name: Build debug APK
+        run: |
+          if [ -f gradlew ]; then
+            ./gradlew :app:assembleDebug
+          else
+            echo "No gradle wrapper found. Building with system gradle."
+            gradle :app:assembleDebug
+          fi
+
+      - name: Build release APK
+        run: |
+          if [ -f gradlew ]; then
+            ./gradlew :app:assembleRelease
+          else
+            gradle :app:assembleRelease
+          fi
+
+      - name: Collect APKs
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/camera-debug.apk || true
+          cp app/build/outputs/apk/release/app-release-unsigned.apk dist/camera-release.apk || true
+          cp app/build/outputs/apk/release/app-release.apk dist/camera-release.apk || true
+          ls -la dist/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: camera-apks
+          path: dist/*.apk
+
+      - name: Attach to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true

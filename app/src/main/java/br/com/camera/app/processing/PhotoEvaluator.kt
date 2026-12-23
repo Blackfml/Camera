@@ -10,8 +10,10 @@ import br.com.camera.app.model.PhotoPreset
  */
 object PhotoEvaluator {
 
-    fun evaluate(bitmap: Bitmap): PhotoEvaluation {
-        val analysis = ImageEnhancer.analyzeBitmap(bitmap)
+    fun evaluate(
+        bitmap: Bitmap,
+        analysis: br.com.camera.app.model.LiveAnalysis = ImageEnhancer.analyzeBitmap(bitmap)
+    ): PhotoEvaluation {
         var score = 78
         val strengths = mutableListOf<String>()
         val improvements = mutableListOf<String>()

@@ -30,14 +30,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TipsAndUpdates
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +52,8 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +83,7 @@ private enum class StudioTab(val label: String) {
     PRESETS("Estilos"),
     LIGHT("Luz"),
     COLOR("Cor"),
+    HSL("HSL"),
     DETAIL("Detalhe")
 }
 
@@ -96,6 +102,8 @@ fun StudioScreen(
     var compareEnabled by remember { mutableStateOf(true) }
     var activeTab by remember { mutableStateOf(StudioTab.PRESETS) }
 
+    LaunchedEffect(Unit) { viewModel.refreshFavoriteRecipes() }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -113,7 +121,7 @@ fun StudioScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = viewModel::openCameraScreen) {
-                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Voltar", tint = CameraColors.TextPrimary)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = CameraColors.TextPrimary)
                 }
                 Text(
                     text = "Estúdio",
@@ -133,9 +141,12 @@ fun StudioScreen(
                 ) {
                     Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Abrir foto", tint = CameraColors.TextSecondary)
                 }
+                IconButton(onClick = viewModel::autoLevelStudioPhoto) {
+                    Icon(Icons.Rounded.Straighten, contentDescription = "Endireitar horizonte", tint = CameraColors.Cyan)
+                }
                 IconButton(onClick = { compareEnabled = !compareEnabled }) {
                     Icon(
-                        Icons.Rounded.CompareArrows,
+                        Icons.AutoMirrored.Rounded.CompareArrows,
                         contentDescription = "Antes e depois",
                         tint = if (compareEnabled) CameraColors.Amber else CameraColors.TextSecondary
                     )
@@ -220,7 +231,7 @@ fun StudioScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Rounded.CompareArrows,
+                                Icons.AutoMirrored.Rounded.CompareArrows,
                                 contentDescription = null,
                                 tint = Color.Black,
                                 modifier = Modifier.size(18.dp)
@@ -325,18 +336,19 @@ fun StudioScreen(
 
                     Spacer(Modifier.width(8.dp))
 
+                    val autoAiActive = state.studioPreset == PhotoPreset.AUTO_AI
                     Button(
                         onClick = viewModel::applyStudioAutoEnhance,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = CameraColors.Amber,
-                            contentColor = Color(0xFF1A1200)
+                            containerColor = if (autoAiActive) CameraColors.Emerald else CameraColors.Amber,
+                            contentColor = if (autoAiActive) Color(0xFF031F0E) else Color(0xFF1A1200)
                         ),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.height(36.dp)
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Melhorar", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(if (autoAiActive) "Auto IA ✓" else "Auto IA", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -377,6 +389,107 @@ fun StudioScreen(
                     }
                 }
             }
+        }
+
+        // Quick Commands bar (100% offline, Editaí-style)
+        val quickCommands = listOf(
+            "Salvar céu", "Pele mais natural", "Mais cara de cinema",
+            "Comida apetitosa", "Corrigir foto amarelada", "Céu mais azul", "Verde mais vivo"
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Comandos rápidos",
+                    color = CameraColors.TextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Salvar como receita",
+                        color = CameraColors.Cyan,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    IconButton(
+                        onClick = viewModel::saveCurrentRecipeAsFavorite,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.StarBorder, contentDescription = "Salvar receita", tint = CameraColors.Cyan, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                quickCommands.forEach { cmd ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CameraColors.SurfaceElevated)
+                            .border(0.6.dp, CameraColors.GlassBorder, RoundedCornerShape(8.dp))
+                            .clickable { viewModel.applyStudioQuickCommand(cmd) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = cmd,
+                            color = CameraColors.TextPrimary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Saved favorite recipes
+        val favorites = viewModel.favoriteRecipes.collectAsState().value
+        if (favorites.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                favorites.forEach { (name, recipe) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CameraColors.AmberSoft)
+                            .border(0.7.dp, CameraColors.Amber, RoundedCornerShape(8.dp))
+                            .clickable { viewModel.applyFavoriteRecipe(name, recipe) }
+                            .padding(start = 10.dp, end = 2.dp, top = 3.dp, bottom = 3.dp)
+                    ) {
+                        Icon(Icons.Rounded.Star, contentDescription = null, tint = CameraColors.Amber, modifier = Modifier.size(12.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(name, color = CameraColors.Amber, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        IconButton(
+                            onClick = { viewModel.deleteFavoriteRecipe(name) },
+                            modifier = Modifier.size(20.dp)
+                        ) {
+                            Text("✕", color = CameraColors.TextSecondary, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
         }
 
         // Editing Controls Tabs
@@ -498,11 +611,57 @@ fun StudioScreen(
                         StudioSlider("Nitidez", recipe.sharpness, 0f..0.7f) {
                             viewModel.updateStudioRecipe(recipe.copy(sharpness = it))
                         }
+                        StudioSlider("Claridade", recipe.clarity, -0.5f..0.5f) {
+                            viewModel.updateStudioRecipe(recipe.copy(clarity = it))
+                        }
+                        StudioSlider("Dehaze (névoa)", recipe.dehaze, 0f..0.8f) {
+                            viewModel.updateStudioRecipe(recipe.copy(dehaze = it))
+                        }
                         StudioSlider("Vinheta", recipe.vignette, 0f..0.55f) {
                             viewModel.updateStudioRecipe(recipe.copy(vignette = it))
                         }
                         StudioSlider("Grão 35mm", recipe.grain, 0f..0.45f) {
                             viewModel.updateStudioRecipe(recipe.copy(grain = it))
+                        }
+                    }
+                }
+
+                StudioTab.HSL -> {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        Text(
+                            text = "Ajuste seletivo: escolha a cor e mexa só nela (estilo Lightroom)",
+                            color = CameraColors.TextSecondary,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            HSLPresetChip("Pele", recipe.hueTarget == -0.86f) {
+                                viewModel.updateStudioRecipe(recipe.copy(hueTarget = -0.86f, hueSat = (recipe.hueSat.coerceIn(-0.5f, 0.5f))))
+                            }
+                            HSLPresetChip("Céu azul", recipe.hueTarget == 0.20f) {
+                                viewModel.updateStudioRecipe(recipe.copy(hueTarget = 0.20f))
+                            }
+                            HSLPresetChip("Verde", recipe.hueTarget == -0.38f) {
+                                viewModel.updateStudioRecipe(recipe.copy(hueTarget = -0.38f))
+                            }
+                            HSLPresetChip("Laranja", recipe.hueTarget == -0.84f) {
+                                viewModel.updateStudioRecipe(recipe.copy(hueTarget = -0.84f))
+                            }
+                            HSLPresetChip("Roxo", recipe.hueTarget == 0.52f) {
+                                viewModel.updateStudioRecipe(recipe.copy(hueTarget = 0.52f))
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        StudioSlider("Sat. na cor", recipe.hueSat, -0.5f..0.5f) {
+                            viewModel.updateStudioRecipe(recipe.copy(hueSat = it))
+                        }
+                        StudioSlider("Lum. na cor", recipe.hueLum, -0.5f..0.5f) {
+                            viewModel.updateStudioRecipe(recipe.copy(hueLum = it))
                         }
                     }
                 }
@@ -519,7 +678,7 @@ fun StudioScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = state.studioSavedFeedback ?: "Arraste a linha na foto para comparar",
+                text = state.studioSavedFeedback ?: "Ajustes salvos automaticamente em Pictures/camera",
                 color = if (state.studioSavedFeedback != null) CameraColors.Emerald else CameraColors.TextSecondary,
                 fontSize = 11.sp,
                 modifier = Modifier.weight(1f)
@@ -539,6 +698,29 @@ fun StudioScreen(
                 Text("Salvar Cópia", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
+    }
+}
+
+@Composable
+private fun HSLPresetChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
+            .border(0.6.dp, if (selected) CameraColors.Amber else CameraColors.GlassBorder, RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 

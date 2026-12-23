@@ -4,8 +4,17 @@ Aplicativo nativo Android de câmera inteligente e assistente de fotografia dese
 
 ## 📥 Downloads diretos (APKs prontos)
 
+- **[camera-v1.1.0-debug.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.1.0-debug.apk)** — **mais recente**: Auto IA por cena, Estúdio honesto com salvamento automático, preview/HUD do Auto IA e novos controles.
 - **[camera-v1.0.0-release.apk (2,2 MB — Recomendado)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.0.0-release.apk)** — versão otimizada com R8 e redução de recursos (mais leve e rápida no Helio G99).
-- **[camera-v1.0.0-debug-18mb.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.0.0-debug-18mb.apk)** — versão debug completa (sem minificação R8).
+- **[camera-v1.0.0-debug-18mb.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.0.0-debug-18mb.apk)** — versão debug anterior (sem os recursos da v1.1.0).
+
+## ✨ Novidades da v1.1.0
+
+- **Auto IA por cena de verdade**: a receita é recalibrada na cena real da foto capturada (pouca luz, contra-luz, sol forte, paisagem, comida, retrato, lente embaçada), com correção de exposição, balanço de branco, dehaze, claridade, saturação/vibrância, proteção de tons de pele e recuperação de realces.
+- **Prévia ao vivo do Auto IA no visor**: tinta sutil de cor em tempo real + chip no HUD mostrando a cena detectada e os ajustes previstos (ex.: `Auto IA · Paisagem · −Névoa`).
+- **Estúdio honesto (Antes × Depois)**: o "Antes" é o original real da captura (não a foto já processada) e o botão **Auto IA** liga/desliga o efeito de verdade.
+- **Salvamento automático no Estúdio**: pare de ajustar e a foto é salva sozinha em `Pictures/camera` (sobrescreve a captura do app ou atualiza um único arquivo `IA` para fotos importadas). O botão **Salvar Cópia** continua disponível para gerar uma cópia extra.
+- **Novos recursos**: Auto-Level na captura e no Estúdio, espelho para selfie frontal, assinatura estilo câmera premium, comandos rápidos por IA (Pele natural, Cinema, Comida, Céu azul, Verde vivo), favoritos, guias de pose/enquadramento, HSL seletivo, sliders de Claridade/Dehaze e modo de voz (TTS em pt-BR).
 
 
 ## Principais Recursos
@@ -30,8 +39,10 @@ Aplicativo nativo Android de câmera inteligente e assistente de fotografia dese
   - Suporte automático a extensões OEM (`HDR`, `Noite`, `Bokeh`) e `OIS` quando expostos pelo HyperOS.
 
 - **Estúdio Pós-Foto (Antes & Depois)**
-  - Slider interativo Antes/Depois arrastando sobre a foto.
-  - **Avaliação da Foto (0–100)** com pontos fortes, sugestões práticas e botão **Melhorar (1 toque)**.
+  - Slider interativo Antes/Depois arrastando sobre a foto — com o "Antes" sendo o original real da captura.
+  - **Avaliação da Foto (0–100)** com pontos fortes, sugestões práticas e botão **Auto IA** (liga/desliga com efeito real).
+  - **Salvamento automático** em `Pictures/camera` após cada ajuste, além do botão **Salvar Cópia**.
+  - Ajustes completos: exposição, contraste, realces, sombras, temperatura, tint, saturação, vibrância, claridade, dehaze, nitidez, vinheta, grão e HSL seletivo (cor, saturação e luminância).
   - Importação de qualquer foto da galeria + compartilhamento direto.
 
 - **Guia de Dicas Pro**

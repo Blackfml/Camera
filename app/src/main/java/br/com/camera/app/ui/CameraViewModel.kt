@@ -4,11 +4,13 @@ import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.speech.tts.TextToSpeech
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
@@ -33,6 +35,7 @@ import br.com.camera.app.model.ManualSettings
 import br.com.camera.app.model.PhotoEvaluation
 import br.com.camera.app.model.PhotoPreset
 import br.com.camera.app.model.ProTipItem
+import br.com.camera.app.model.SceneType
 import br.com.camera.app.model.TimerOption
 import br.com.camera.app.model.TipSeverity
 import br.com.camera.app.model.WhiteBalanceMode
@@ -49,6 +52,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -82,6 +86,7 @@ data class CameraUiState(
     val shutterRangeNs: LongRange = 1_000_000L..250_000_000L,
     val supportsManualSensor: Boolean = false,
     val analysis: LiveAnalysis = LiveAnalysis(),
+    val autoAiPreviewRecipe: EnhancementRecipe = PhotoPreset.AUTO_AI.baseRecipe,
     val level: LevelState = LevelState(),
     val currentTip: CoachingTip = CoachingTip(
         id = "init",
@@ -101,6 +106,8 @@ data class CameraUiState(
     val studioPreset: PhotoPreset? = PhotoPreset.AUTO_AI,
     val studioEvaluation: PhotoEvaluation? = null,
     val studioSourceUri: Uri? = null,
+    val studioOriginalPath: String? = null,
+    val studioAutoSaveUri: Uri? = null,
     val isStudioWorking: Boolean = false,
     val studioSavedFeedback: String? = null
 )
@@ -124,15 +131,35 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private var lastAutoEvMs = 0L
     private var lastTipUpdateMs = 0L
+    private var stableEvTarget = 0
+    private var evStableCount = 0
     private var activeLifecycleOwner: LifecycleOwner? = null
+    private var autoCaptureStableStartMs = 0L
+    private var autoCaptureTriggeredForGesture = false
     private var activePreviewView: PreviewView? = null
     private var studioRenderJob: Job? = null
     private var countdownJob: Job? = null
+    private var lastSpokenTipId: String? = null
+    private var lastSpokenMs = 0L
+    private var tts: TextToSpeech? = null
+    private var lastAutoPreviewMs = 0L
+    private var lastAutoPreviewScene: SceneType? = null
+    private var lastOriginalPath: String? = null
+    private var lastOriginalForUri: Uri? = null
+    private var lastCaptureRecipe: EnhancementRecipe? = null
+    private var lastCapturePreset: PhotoPreset? = null
+    private var studioAutoSaveJob: Job? = null
+    private var studioLeveledPath: String? = null
 
     init {
         viewModelScope.launch {
             settingsStore.settingsFlow.collect { saved ->
                 _state.update { it.copy(settings = saved) }
+                if (saved.voiceCoaching) {
+                    ensureTts()
+                } else {
+                    lastSpokenTipId = null
+                }
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -204,15 +231,35 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         // Smart Auto EV (only when user isn't in Manual mode and smartAutoEv is active)
         if (cur.mode != CameraMode.MANUAL && cur.settings.smartAutoEv && !cur.manual.focusLocked) {
-            if (now - lastAutoEvMs >= 1100L) {
+            if (now - lastAutoEvMs >= 650L) {
                 lastAutoEvMs = now
                 val desiredStops = SmartCoach.computeAutoEvStops(analysis)
                 val step = cur.manual.evStep.coerceAtLeast(0.1f)
                 val desiredIdx = (desiredStops / step).roundToInt()
                     .coerceIn(cur.manual.evMinIndex, cur.manual.evMaxIndex)
-                if (abs(desiredIdx - cur.manual.evIndex) >= 1) {
-                    cameraController.setExposureCompensationIndex(desiredIdx)
-                    _state.update { it.copy(manual = it.manual.copy(evIndex = desiredIdx)) }
+
+                // Hysteresis: only adopt a new target once it has been stable for a few frames,
+                // so flickering scene classifications don't bounce the exposure on/off.
+                val target: Int
+                if (desiredIdx == stableEvTarget) {
+                    evStableCount++
+                    if (evStableCount >= 3) {
+                        evStableCount = 0
+                        target = desiredIdx
+                    } else {
+                        target = cur.manual.evIndex
+                    }
+                } else {
+                    stableEvTarget = desiredIdx
+                    evStableCount = 0
+                    target = cur.manual.evIndex
+                }
+
+                // Always re-assert the exposure compensation (even if unchanged) so a capture,
+                // focus re-metering, or extension session can never silently drop it.
+                cameraController.setExposureCompensationIndex(target)
+                if (target != cur.manual.evIndex) {
+                    _state.update { it.copy(manual = it.manual.copy(evIndex = target)) }
                 }
             }
         }
@@ -233,7 +280,76 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             cur.currentTip
         }
 
-        _state.update { it.copy(analysis = analysis, currentTip = newTip) }
+        if (cur.settings.voiceCoaching && newTip.id != lastSpokenTipId && now - lastSpokenMs >= 6000L) {
+            lastSpokenTipId = newTip.id
+            lastSpokenMs = now
+            speak(newTip.headline)
+        }
+
+        // Smart Auto-Capture: face framed + steady hand + level for ~1 second -> shoot alone
+        if (cur.settings.smartAutoCapture && cur.screen == AppScreen.CAMERA &&
+            !cur.isCapturing && !cur.isProcessing && cur.isCameraReady &&
+            cur.mode != CameraMode.MANUAL && cur.countdownRemaining == 0
+        ) {
+            val ready = analysis.faceCount > 0 && cur.level.isSteady && cur.level.isLevel &&
+                (abs(analysis.centerLuma - analysis.borderLuma) < 55f)
+            if (ready) {
+                if (autoCaptureStableStartMs == 0L) {
+                    autoCaptureStableStartMs = now
+                    autoCaptureTriggeredForGesture = false
+                } else if (now - autoCaptureStableStartMs >= 1100L) {
+                    if (!autoCaptureTriggeredForGesture) {
+                        autoCaptureTriggeredForGesture = true
+                        speak("Pronto, sorria!")
+                        onShutterClicked()
+                    }
+                }
+            } else {
+                autoCaptureStableStartMs = 0L
+                autoCaptureTriggeredForGesture = false
+            }
+        } else {
+            autoCaptureStableStartMs = 0L
+        }
+
+        // Preview of the Auto IA recipe (refresh ~700ms or when the scene changes) for live tint/HUD
+        val autoPreview = if (now - lastAutoPreviewMs >= 700L || analysis.scene != lastAutoPreviewScene) {
+            lastAutoPreviewMs = now
+            lastAutoPreviewScene = analysis.scene
+            ImageEnhancer.buildSmartRecipe(PhotoPreset.AUTO_AI, analysis, enableSmartSceneTuning = true)
+        } else {
+            cur.autoAiPreviewRecipe
+        }
+
+        _state.update { it.copy(analysis = analysis, currentTip = newTip, autoAiPreviewRecipe = autoPreview) }
+    }
+
+    private fun ensureTts() {
+        if (tts != null) return
+        tts = TextToSpeech(getApplication()) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                runCatching {
+                    val brVoice = tts?.voices?.firstOrNull { v ->
+                        v.locale.language == "pt" && (v.locale.country == "BR" || v.locale.country == "")
+                    }
+                    if (brVoice != null) {
+                        @Suppress("DEPRECATION")
+                        tts?.voice = brVoice
+                    } else {
+                        @Suppress("DEPRECATION")
+                        tts?.setLanguage(java.util.Locale("pt", "BR"))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun speak(text: String) {
+        runCatching {
+            ensureTts()
+            val t = tts ?: return
+            t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "coach_${System.currentTimeMillis()}")
+        }
     }
 
     fun setMode(mode: CameraMode) {
@@ -489,16 +605,45 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     // Decode safely (caps huge unexpected bitmaps to keep Helio G99 super fast & OOM-free)
                     val decoded = decodeSafeForProcessing(tempFile)
                     if (decoded != null) {
-                        val oriented = ImageEnhancer.applyExifOrientation(decoded, tempFile.absolutePath)
+                        var oriented = ImageEnhancer.applyExifOrientation(decoded, tempFile.absolutePath)
                         if (oriented !== decoded) decoded.recycle()
 
+                        // Mirror front camera selfies (spyglass look, like the stock camera app)
+                        if (snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT && snapshot.settings.mirrorFront) {
+                            oriented = ImageEnhancer.mirrorHorizontal(oriented)
+                        }
+
+                        // Auto-Level: straighten horizon at capture using accelerometer roll
+                        if (snapshot.settings.autoLevelCapture && abs(snapshot.level.rollDegrees) >= 2.2f) {
+                            val roll = snapshot.level.rollDegrees.coerceIn(-30f, 30f)
+                            oriented = ImageEnhancer.rotateDegrees(oriented, -roll)
+                        }
+
+                        val smartTuning = snapshot.selectedPreset == PhotoPreset.AUTO_AI ||
+                            snapshot.mode != CameraMode.MANUAL
+                        // Analyze the actual captured frame (not the preview stream) so Auto IA
+                        // reacts to the real exposure, colour cast and scene of the saved photo.
+                        val captureAnalysis = if (smartTuning) {
+                            runCatching { ImageEnhancer.analyzeBitmap(oriented) }.getOrNull() ?: snapshot.analysis
+                        } else {
+                            snapshot.analysis
+                        }
                         val recipe = ImageEnhancer.buildSmartRecipe(
                             preset = snapshot.selectedPreset,
-                            analysis = snapshot.analysis,
-                            enableSmartSceneTuning = snapshot.selectedPreset == PhotoPreset.AUTO_AI ||
-                                snapshot.mode != CameraMode.MANUAL
+                            analysis = captureAnalysis,
+                            enableSmartSceneTuning = smartTuning
                         )
-                        val enhanced = ImageEnhancer.applyRecipe(oriented, recipe)
+                        var enhanced = ImageEnhancer.applyRecipe(oriented, recipe)
+
+                        // Optional Leica/Xiaomi-style signature footer
+                        if (snapshot.settings.signatureStamp) {
+                            enhanced = ImageEnhancer.applySignatureStamp(
+                                bitmap = enhanced,
+                                sourcePath = tempFile.absolutePath,
+                                sceneLabel = captureAnalysis.scene.label
+                            )
+                        }
+
                         val fileName = MediaStoreHelper.generateFileName(snapshot.selectedPreset.id.uppercase())
 
                         finalUri = MediaStoreHelper.saveBitmapToGallery(
@@ -507,7 +652,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             displayName = fileName,
                             quality = snapshot.settings.jpegQuality,
                             exifSourcePath = tempFile.absolutePath,
-                            description = "camera | ${snapshot.selectedPreset.label} | ${snapshot.analysis.scene.label}"
+                            description = "camera | ${snapshot.selectedPreset.label} | ${captureAnalysis.scene.label}"
                         )
 
                         finalThumb = Bitmap.createScaledBitmap(
@@ -517,8 +662,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             true
                         )
 
+                        // Keep an unprocessed full-res copy so Studio can show an honest
+                        // "Antes" and re-render edits from the real original.
+                        runCatching {
+                            val rawKeep = File(ctx.cacheDir, "last_capture_original.jpg")
+                            FileOutputStream(rawKeep).use { out ->
+                                oriented.compress(Bitmap.CompressFormat.JPEG, 100, out)
+                            }
+                            lastOriginalPath = rawKeep.absolutePath
+                            lastOriginalForUri = finalUri
+                            lastCaptureRecipe = recipe
+                            lastCapturePreset = snapshot.selectedPreset
+                        }
+
                         if (snapshot.settings.autoOpenStudio && finalUri != null) {
-                            val eval = PhotoEvaluator.evaluate(oriented)
+                            val eval = PhotoEvaluator.evaluate(oriented, captureAnalysis)
                             _state.update {
                                 it.copy(
                                     screen = AppScreen.STUDIO,
@@ -528,6 +686,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                     studioPreset = snapshot.selectedPreset,
                                     studioEvaluation = eval,
                                     studioSourceUri = finalUri,
+                                    studioOriginalPath = lastOriginalPath,
+                                    studioAutoSaveUri = finalUri,
                                     studioSavedFeedback = "Foto salva em Pictures/camera"
                                 )
                             }
@@ -537,12 +697,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     } else {
                         finalUri = MediaStoreHelper.saveJpegFileToGallery(ctx, tempFile, MediaStoreHelper.generateFileName())
                         finalThumb = null
+                        lastOriginalPath = null
+                        lastOriginalForUri = null
+                        lastCaptureRecipe = EnhancementRecipe()
+                        lastCapturePreset = null
                     }
                 } else {
                     finalUri = originalUri ?: MediaStoreHelper.saveJpegFileToGallery(
                         ctx, tempFile, MediaStoreHelper.generateFileName()
                     )
                     finalThumb = finalUri?.let { MediaStoreHelper.loadSampledBitmap(ctx, it, 180) }
+                    lastOriginalPath = null
+                    lastOriginalForUri = null
+                    lastCaptureRecipe = EnhancementRecipe()
+                    lastCapturePreset = null
                 }
 
                 withContext(Dispatchers.Main) {
@@ -612,11 +780,70 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Tire uma foto primeiro ou importe da galeria")
             return
         }
-        openStudioForUri(uri)
+        val rawPath = lastOriginalPath
+        if (rawPath != null && lastOriginalForUri == uri && File(rawPath).exists()) {
+            openStudioFromRaw(rawPath, uri, lastCaptureRecipe ?: EnhancementRecipe(), lastCapturePreset)
+        } else {
+            openStudioForUri(uri)
+        }
+    }
+
+    /**
+     * Opens the Studio with the real unprocessed capture as "Antes" and the saved enhanced
+     * photo (re-rendered from the original with [recipeUsed]) as "Depois".
+     */
+    private fun openStudioFromRaw(rawPath: String, processedUri: Uri, recipeUsed: EnhancementRecipe, presetUsed: PhotoPreset?) {
+        studioRenderJob?.cancel()
+        studioAutoSaveJob?.cancel()
+        clearLeveledFile()
+        _state.update {
+            it.copy(
+                screen = AppScreen.STUDIO,
+                isStudioWorking = true,
+                studioSavedFeedback = null,
+                studioAutoSaveUri = processedUri,
+                studioOriginalPath = rawPath
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val rawPreview = MediaStoreHelper.loadSampledBitmapFromFile(rawPath, maxDim = 1440)
+            if (rawPreview == null) {
+                withContext(Dispatchers.Main) { openStudioForUri(processedUri) }
+                return@launch
+            }
+            val evaluation = PhotoEvaluator.evaluate(rawPreview)
+            val edited = ImageEnhancer.applyRecipe(rawPreview, recipeUsed)
+            withContext(Dispatchers.Main) {
+                _state.update {
+                    it.copy(
+                        isStudioWorking = false,
+                        studioOriginalBitmap = rawPreview,
+                        studioEditedBitmap = edited,
+                        studioRecipe = recipeUsed,
+                        studioPreset = presetUsed,
+                        studioEvaluation = evaluation,
+                        studioSourceUri = processedUri,
+                        studioOriginalPath = rawPath,
+                        studioAutoSaveUri = processedUri
+                    )
+                }
+            }
+        }
     }
 
     fun openStudioForUri(uri: Uri) {
-        _state.update { it.copy(screen = AppScreen.STUDIO, isStudioWorking = true, studioSavedFeedback = null) }
+        studioRenderJob?.cancel()
+        studioAutoSaveJob?.cancel()
+        clearLeveledFile()
+        _state.update {
+            it.copy(
+                screen = AppScreen.STUDIO,
+                isStudioWorking = true,
+                studioSavedFeedback = null,
+                studioAutoSaveUri = null,
+                studioOriginalPath = null
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = MediaStoreHelper.loadSampledBitmap(getApplication(), uri, maxDim = 1440)
             if (loaded == null) {
@@ -637,7 +864,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         studioRecipe = initialRecipe,
                         studioPreset = null,
                         studioEvaluation = evaluation,
-                        studioSourceUri = uri
+                        studioSourceUri = uri,
+                        studioAutoSaveUri = null,
+                        studioOriginalPath = null
                     )
                 }
             }
@@ -645,15 +874,41 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyStudioAutoEnhance() {
-        val eval = _state.value.studioEvaluation ?: return
-        _state.update { it.copy(studioRecipe = eval.suggestedRecipe, studioPreset = PhotoPreset.AUTO_AI, studioSavedFeedback = null) }
-        renderStudioPreview(eval.suggestedRecipe)
+        val cur = _state.value
+        val eval = cur.studioEvaluation ?: return
+        val suggested = eval.suggestedRecipe
+        if (cur.studioPreset == PhotoPreset.AUTO_AI) {
+            _state.update {
+                it.copy(
+                    studioRecipe = EnhancementRecipe(),
+                    studioPreset = null,
+                    studioSavedFeedback = "Auto IA desligado — mostrando a foto original"
+                )
+            }
+            renderStudioPreview(EnhancementRecipe())
+            showToast("Auto IA desligado")
+            hapticTick()
+            return
+        }
+        _state.update {
+            it.copy(
+                studioRecipe = suggested,
+                studioPreset = PhotoPreset.AUTO_AI,
+                studioSavedFeedback = null
+            )
+        }
+        renderStudioPreview(suggested)
         hapticTick()
     }
 
     fun applyStudioPreset(preset: PhotoPreset) {
-        _state.update { it.copy(studioRecipe = preset.baseRecipe, studioPreset = preset, studioSavedFeedback = null) }
-        renderStudioPreview(preset.baseRecipe)
+        val recipe = if (preset == PhotoPreset.AUTO_AI) {
+            _state.value.studioEvaluation?.suggestedRecipe ?: preset.baseRecipe
+        } else {
+            preset.baseRecipe
+        }
+        _state.update { it.copy(studioRecipe = recipe, studioPreset = preset, studioSavedFeedback = null) }
+        renderStudioPreview(recipe)
         hapticTick()
     }
 
@@ -672,6 +927,158 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 studioSavedFeedback = null
             )
         }
+        scheduleStudioAutoSave()
+    }
+
+    // === QUICK COMMANDS (100% offline, Editaí-style) ===
+    fun applyStudioQuickCommand(command: String) {
+        val cur = _state.value
+        val r = cur.studioRecipe
+        val next: EnhancementRecipe = when (command) {
+            "Salvar céu" -> r.copy(highlights = (r.highlights - 0.20f).coerceIn(-0.5f, 0.5f), clarity = (r.clarity + 0.12f).coerceIn(-0.5f, 0.5f), temperature = (r.temperature - 0.05f).coerceIn(-0.45f, 0.45f))
+            "Pele mais natural" -> r.copy(saturation = (r.saturation - 0.08f).coerceIn(-1f, 0.45f), vibrance = (r.vibrance - 0.12f).coerceIn(-0.4f, 0.45f), clarity = (r.clarity - 0.10f).coerceIn(-0.5f, 0.5f), hueTarget = -0.86f, hueSat = -0.10f)
+            "Mais cara de cinema" -> r.copy(contrast = (r.contrast + 0.12f).coerceIn(-0.45f, 0.45f), grain = (r.grain + 0.14f).coerceIn(0f, 0.45f), vignette = (r.vignette + 0.12f).coerceIn(0f, 0.55f), temperature = (r.temperature + 0.06f).coerceIn(-0.45f, 0.45f), hueTarget = -0.84f, hueLum = (r.hueLum - 0.08f).coerceIn(-0.5f, 0.5f))
+            "Comida apetitosa" -> r.copy(exposureEv = (r.exposureEv + 0.08f).coerceIn(-1f, 1f), vibrance = (r.vibrance + 0.14f).coerceIn(-0.4f, 0.45f), temperature = (r.temperature + 0.12f).coerceIn(-0.45f, 0.45f), clarity = (r.clarity + 0.10f).coerceIn(-0.5f, 0.5f), hueTarget = -0.84f, hueSat = 0.10f)
+            "Corrigir foto amarelada" -> r.copy(temperature = (r.temperature - 0.22f).coerceIn(-0.45f, 0.45f), tint = (r.tint + 0.04f).coerceIn(-0.45f, 0.45f))
+            "Céu mais azul" -> r.copy(hueTarget = 0.20f, hueSat = (r.hueSat + 0.18f).coerceIn(-0.5f, 0.5f), temperature = (r.temperature - 0.04f).coerceIn(-0.45f, 0.45f))
+            "Verde mais vivo" -> r.copy(hueTarget = -0.38f, hueSat = (r.hueSat + 0.20f).coerceIn(-0.5f, 0.5f), vibrance = (r.vibrance + 0.08f).coerceIn(-0.4f, 0.45f))
+            else -> r
+        }
+        _state.update { it.copy(studioRecipe = next, studioPreset = null, studioSavedFeedback = null) }
+        renderStudioPreview(next)
+        hapticTick()
+    }
+
+    // === FAVORITE RECIPES ===
+    fun saveCurrentRecipeAsFavorite() {
+        val r = _state.value.studioRecipe
+        if (r == EnhancementRecipe()) {
+            showToast("Ajuste algo primeiro para salvar uma receita")
+            return
+        }
+        viewModelScope.launch {
+            val name = "Receita ${System.currentTimeMillis().toString().takeLast(4)}"
+            settingsStore.saveFavoriteRecipe(name, r)
+            loadFavoriteRecipes()
+            showToast("Receita salva: $name ✨")
+        }
+    }
+
+    fun applyFavoriteRecipe(name: String, recipe: EnhancementRecipe) {
+        _state.update { it.copy(studioRecipe = recipe, studioPreset = null, studioSavedFeedback = null) }
+        renderStudioPreview(recipe)
+        showToast("Aplicado: $name")
+        hapticTick()
+    }
+
+    fun deleteFavoriteRecipe(name: String) {
+        viewModelScope.launch {
+            settingsStore.deleteFavoriteRecipe(name)
+            loadFavoriteRecipes()
+            showToast("Receita removida")
+        }
+    }
+
+    private val favoriteRecipesFlow = MutableStateFlow<List<Pair<String, EnhancementRecipe>>>(emptyList())
+    val favoriteRecipes: StateFlow<List<Pair<String, EnhancementRecipe>>> = favoriteRecipesFlow.asStateFlow()
+
+    private fun loadFavoriteRecipes() {
+        viewModelScope.launch {
+            favoriteRecipesFlow.value = settingsStore.loadFavoriteRecipes()
+        }
+    }
+
+    fun refreshFavoriteRecipes() = loadFavoriteRecipes()
+
+    // === AUTO-LEVEL (straighten horizon) ===
+    fun autoLevelStudioPhoto() {
+        val orig = _state.value.studioOriginalBitmap ?: return
+        _state.update { it.copy(isStudioWorking = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val st = _state.value
+            val angle = estimateTiltAngle(orig)
+            val rotate = abs(angle) > 0.5f
+            val straightened = if (rotate) ImageEnhancer.rotateDegrees(orig, -angle) else orig.copy(Bitmap.Config.ARGB_8888, false)
+            var newPath = st.studioOriginalPath
+            if (rotate) {
+                // Rotate the full-res working copy too so auto-save/export match the preview
+                val full = when {
+                    st.studioOriginalPath != null -> MediaStoreHelper.loadSampledBitmapFromFile(st.studioOriginalPath, 4096)
+                    st.studioSourceUri != null -> MediaStoreHelper.loadSampledBitmap(ctx, st.studioSourceUri, 4096)
+                    else -> null
+                }
+                if (full != null) {
+                    val rotatedFull = ImageEnhancer.rotateDegrees(full, -angle)
+                    if (full !== st.studioOriginalBitmap) full.recycle()
+                    runCatching {
+                        val leveled = File(ctx.cacheDir, "studio_leveled_${System.currentTimeMillis()}.jpg")
+                        FileOutputStream(leveled).use { out ->
+                            rotatedFull.compress(Bitmap.CompressFormat.JPEG, 100, out)
+                        }
+                        studioLeveledPath?.let { old -> if (old != leveled.absolutePath) File(old).delete() }
+                        studioLeveledPath = leveled.absolutePath
+                        newPath = leveled.absolutePath
+                    }
+                    rotatedFull.recycle()
+                }
+            }
+            val currentEdited = _state.value.studioEditedBitmap
+            val edited = ImageEnhancer.applyRecipe(straightened, _state.value.studioRecipe)
+            withContext(Dispatchers.Main) {
+                _state.update {
+                    it.copy(
+                        isStudioWorking = false,
+                        studioOriginalBitmap = straightened,
+                        studioEditedBitmap = edited,
+                        studioOriginalPath = newPath,
+                        studioSavedFeedback = if (rotate)
+                            "Endireitado em %.1f°".format(angle) else "Horizonte já estava reto"
+                    )
+                }
+            }
+            if (currentEdited !== orig && currentEdited != null) currentEdited.recycle()
+            if (rotate) scheduleStudioAutoSave()
+        }
+    }
+
+    private fun clearLeveledFile() {
+        studioLeveledPath?.let { old -> runCatching { File(old).delete() } }
+        studioLeveledPath = null
+    }
+
+    private fun estimateTiltAngle(bitmap: Bitmap): Float {
+        // Lightweight horizon estimation via weighted edge direction on a downscaled buffer.
+        val scale = minOf(1f, 220f / maxOf(bitmap.width, bitmap.height))
+        val w = (bitmap.width * scale).toInt().coerceAtLeast(32)
+        val h = (bitmap.height * scale).toInt().coerceAtLeast(32)
+        val small = Bitmap.createScaledBitmap(bitmap, w, h, true)
+        val step = 3
+        val grads = mutableListOf<Pair<Float, Float>>()
+        for (y in step until h - step step step) {
+            for (x in step until w - step step step) {
+                val gx = (lumaAt(small, x + step, y) - lumaAt(small, x - step, y)).toDouble()
+                val gy = (lumaAt(small, x, y + step) - lumaAt(small, x, y - step)).toDouble()
+                val mag = kotlin.math.sqrt(gx * gx + gy * gy)
+                if (mag > 18.0) {
+                    grads.add(mag.toFloat() to kotlin.math.atan2(gy, gx).toFloat())
+                }
+            }
+        }
+        small.recycle()
+        if (grads.size < 40) return 0f
+        // Average of gradient directions closest to horizontal (reject vertical edges)
+        val horizontal = grads.filter { abs(kotlin.math.sin(it.second.toDouble())) > 0.82 }.take(600)
+        if (horizontal.size < 10) return 0f
+        val meanAngle = horizontal.map { it.second.toDouble() }.average()
+        val meanRoll = java.lang.Math.toDegrees(meanAngle).toFloat()
+        return (meanRoll % 180f).let { if (it > 90f) it - 180f else if (it < -90f) it + 180f else it }
+    }
+
+    private fun lumaAt(b: Bitmap, x: Int, y: Int): Float {
+        if (x < 0 || y < 0 || x >= b.width || y >= b.height) return 128f
+        val c = b.getPixel(x, y)
+        return 0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)
     }
 
     private fun renderStudioPreview(recipe: EnhancementRecipe) {
@@ -682,21 +1089,91 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val rendered = ImageEnhancer.applyRecipe(orig, recipe)
             withContext(Dispatchers.Main) {
                 _state.update { it.copy(studioEditedBitmap = rendered) }
+                scheduleStudioAutoSave()
             }
         }
     }
 
+    /**
+     * Debounced auto-save: after the user stops adjusting, the edited photo is written
+     * automatically to the gallery (overwriting the capture's own file when available,
+     * or updating the single auto-saved "IA" file on later edits).
+     */
+    private fun scheduleStudioAutoSave() {
+        studioAutoSaveJob?.cancel()
+        studioAutoSaveJob = viewModelScope.launch {
+            delay(1300L)
+            performStudioAutoSave()
+        }
+    }
+
+    private suspend fun performStudioAutoSave() {
+        val cur = _state.value
+        val recipe = cur.studioRecipe
+        val targetUri = cur.studioAutoSaveUri
+        if (recipe == EnhancementRecipe() && targetUri == null) return
+        val ctx = getApplication<Application>()
+
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val fullSource = when {
+                    cur.studioOriginalPath != null -> MediaStoreHelper.loadSampledBitmapFromFile(cur.studioOriginalPath, maxDim = 4096)
+                    cur.studioSourceUri != null -> MediaStoreHelper.loadSampledBitmap(ctx, cur.studioSourceUri, maxDim = 4096)
+                    else -> cur.studioOriginalBitmap
+                } ?: return@runCatching null
+                val processed = ImageEnhancer.applyRecipe(fullSource, recipe)
+                val savedUri: Uri? = if (targetUri != null) {
+                    if (MediaStoreHelper.overwriteJpegInGallery(ctx, targetUri, processed, cur.settings.jpegQuality)) targetUri else null
+                } else {
+                    MediaStoreHelper.saveBitmapToGallery(
+                        context = ctx,
+                        bitmap = processed,
+                        displayName = MediaStoreHelper.generateFileName("IA"),
+                        quality = cur.settings.jpegQuality,
+                        description = "camera | Auto IA"
+                    )
+                }
+                val thumb = if (savedUri != null) {
+                    Bitmap.createScaledBitmap(
+                        processed,
+                        180,
+                        ((processed.height * 180f) / processed.width.coerceAtLeast(1)).roundToInt().coerceAtLeast(1),
+                        true
+                    )
+                } else null
+                if (fullSource !== cur.studioOriginalBitmap) fullSource.recycle()
+                processed.recycle()
+                savedUri to thumb
+            }.getOrNull()
+        }
+        val savedUri = result?.first ?: return
+        if (lastOriginalForUri == savedUri) {
+            lastCaptureRecipe = _state.value.studioRecipe
+        }
+        _state.update {
+            it.copy(
+                studioAutoSaveUri = savedUri,
+                lastThumbUri = savedUri,
+                lastThumbBitmap = result.second ?: it.lastThumbBitmap,
+                studioSavedFeedback = "Salvo automaticamente em Pictures/camera ✓"
+            )
+        }
+    }
+
     fun saveStudioPhoto() {
-        val uri = _state.value.studioSourceUri
-        val recipe = _state.value.studioRecipe
+        studioAutoSaveJob?.cancel()
+        val cur = _state.value
+        val uri = cur.studioSourceUri
+        val rawPath = cur.studioOriginalPath
+        val recipe = cur.studioRecipe
         val ctx = getApplication<Application>()
         _state.update { it.copy(isStudioWorking = true) }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val fullRes = if (uri != null) {
-                MediaStoreHelper.loadSampledBitmap(ctx, uri, maxDim = 4096)
-            } else {
-                _state.value.studioOriginalBitmap
+            val fullRes = when {
+                rawPath != null -> MediaStoreHelper.loadSampledBitmapFromFile(rawPath, maxDim = 4096)
+                uri != null -> MediaStoreHelper.loadSampledBitmap(ctx, uri, maxDim = 4096)
+                else -> _state.value.studioOriginalBitmap
             }
 
             if (fullRes != null) {
@@ -792,7 +1269,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        clearLeveledFile()
         levelSensor.stop()
         cameraController.release()
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
     }
 }
