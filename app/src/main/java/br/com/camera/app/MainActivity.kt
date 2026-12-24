@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
                 val requiredPermissions = remember {
                     buildList {
                         add(Manifest.permission.CAMERA)
+                        add(Manifest.permission.RECORD_AUDIO)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             add(Manifest.permission.READ_MEDIA_IMAGES)
                         } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {

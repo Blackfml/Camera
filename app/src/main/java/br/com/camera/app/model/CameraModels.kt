@@ -7,7 +7,18 @@ enum class CameraMode(val label: String) {
     AUTO_PRO("AUTO IA"),
     PORTRAIT("RETRATO"),
     NIGHT("NOITE"),
-    MANUAL("PRO")
+    MANUAL("PRO"),
+    VIDEO("VÍDEO")
+}
+
+enum class VideoQuality(
+    val label: String,
+    val shortLabel: String,
+    val bitrate: Int
+) {
+    UHD("4K · alta taxa", "4K", 40_000_000),
+    FHD("Full HD · alta taxa", "1080p", 20_000_000),
+    HD("HD · alta taxa", "720p", 10_000_000)
 }
 
 enum class CaptureAspectRatio(val label: String, val ratioValue: Float) {
@@ -81,18 +92,18 @@ enum class PhotoPreset(
         subtitle = "Adapta luz, cor e nitidez conforme a cena",
         baseRecipe = EnhancementRecipe(
             exposureEv = 0f,
-            contrast = 0.12f,
-            highlights = -0.16f,
-            shadows = 0.18f,
-            saturation = 0.05f,
-            vibrance = 0.22f,
-            temperature = 0.02f,
+            contrast = 0.06f,
+            highlights = -0.10f,
+            shadows = 0.12f,
+            saturation = 0.01f,
+            vibrance = 0.11f,
+            temperature = 0.01f,
             tint = 0f,
-            sharpness = 0.26f,
-            vignette = 0.06f,
+            sharpness = 0.12f,
+            vignette = 0.03f,
             grain = 0f,
-            dehaze = 0.10f,
-            clarity = 0.09f
+            dehaze = 0.05f,
+            clarity = 0.04f
         )
     ),
     NATURAL_PRO(
@@ -343,7 +354,7 @@ data class CameraSettings(
     val saveOriginalToo: Boolean = false,
     val coachingEnabled: Boolean = true,
     val aspectRatio: CaptureAspectRatio = CaptureAspectRatio.RATIO_4_3,
-    val jpegQuality: Int = 98,
+    val jpegQuality: Int = 100,
     val autoOpenStudio: Boolean = false,
     val hapticFeedback: Boolean = true,
     val shutterSound: Boolean = false,

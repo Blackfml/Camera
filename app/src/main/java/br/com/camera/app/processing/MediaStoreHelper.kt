@@ -168,6 +168,22 @@ object MediaStoreHelper {
         }.getOrNull()
     }
 
+    fun loadVideoThumbnail(context: Context, uri: Uri, maxDim: Int = 180): Bitmap? {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                context.contentResolver.loadThumbnail(uri, android.util.Size(maxDim, maxDim), null)
+            } else {
+                val retriever = android.media.MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    retriever.getFrameAtTime(0L)
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+        }.getOrNull()
+    }
+
     fun createShareUri(context: Context, bitmap: Bitmap): Uri? {
         return runCatching {
             val dir = File(context.cacheDir, "shared").apply { mkdirs() }

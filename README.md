@@ -4,14 +4,22 @@ Aplicativo nativo Android de câmera inteligente e assistente de fotografia dese
 
 ## 📥 Downloads diretos (APKs prontos)
 
-- **[camera-v1.1.1-debug.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.1.1-debug.apk)** — **mais recente**: preview em tela cheia (bem maior) + Auto IA por cena, Estúdio com salvamento automático, HUD do Auto IA e novos controles.
+- **[camera-v1.2.0-debug.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.2.0-debug.apk)** — **mais recente**: modo **Vídeo** em alta qualidade (4K/Full HD/HD), captura **Camera2 API** reforçada e **Auto IA mais natural**.
 - **[camera-release.apk (2,2 MB — Recomendado)](https://github.com/Blackfml/Camera/releases/latest/download/camera-release.apk)** — versão otimizada com R8, gerada automaticamente pelo GitHub Actions na release mais recente.
 - **[camera-v1.0.0-release.apk (2,2 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.0.0-release.apk)** — versão estável anterior.
+
+## ✨ Novidades da v1.2
+
+- **Modo Vídeo em alta qualidade**: novo modo `VÍDEO` no seletor de modos, gravando com `Recorder`/Camera2 em **4K, Full HD ou HD** conforme o suporte do aparelho, com taxa de bits elevada (até 40 Mbps em 4K / 20 Mbps em 1080p), estabilização eletrônica + OIS, foco contínuo, gravação com áudio (microfone) e lanterna/Flash como tocha na câmera traseira.
+  - Botão de gravação vermelho (círculo → quadrado), pill **REC** com tempo decorrido, **pausa/retomada**, seletor de qualidade e chips de status.
+  - Vídeos salvos em `Filmes/camera`; miniatura atualizada no canto e toque abre o player.
+  - Troca de modo, lente, qualidade e ajustes ficam bloqueados durante a gravação para não corromper o arquivo.
+- **Fotos com Camera2 API turbinada**: mantém as extensões OEM (HDR/Noite/Bokeh) e adiciona opções Camera2 de captura de alta qualidade (OIS, AF contínuo, HOT_PIXEL/EDGE/NOISE_REDUCTION/ABERRATION em alta qualidade, anti-banding automático) com **JPEG 100%** por padrão.
+- **Auto IA natural**: o pós-processamento agora é bem mais conservador — menos contraste, vibrância, claridade, dehaze e nitidez, correção de branco mais suave e unsharp sem halos, evitando o visual “artificial/HDR” e preservando tons de pele e cores reais.
 
 ## ✨ Novidades da v1.1
 
 - **Preview em tela cheia (v1.1.1)**: o viewfinder agora ocupa toda a tela atrás dos controles, com degradês no topo e na base para leitura — muito maior que a janela 4:3 anterior. O deck inferior também ficou mais compacto.
-
 - **Auto IA por cena de verdade**: a receita é recalibrada na cena real da foto capturada (pouca luz, contra-luz, sol forte, paisagem, comida, retrato, lente embaçada), com correção de exposição, balanço de branco, dehaze, claridade, saturação/vibrância, proteção de tons de pele e recuperação de realces.
 - **Prévia ao vivo do Auto IA no visor**: tinta sutil de cor em tempo real + chip no HUD mostrando a cena detectada e os ajustes previstos (ex.: `Auto IA · Paisagem · −Névoa`).
 - **Estúdio honesto (Antes × Depois)**: o "Antes" é o original real da captura (não a foto já processada) e o botão **Auto IA** liga/desliga o efeito de verdade.
@@ -29,7 +37,13 @@ Aplicativo nativo Android de câmera inteligente e assistente de fotografia dese
 - **Motor Inteligente G99 (Exposição, Cor, Saturação & Nitidez)**
   - **Exposição Automática Inteligente (EV)** que protege realces no céu e abre sombras em contra-luz.
   - Pipeline pós-foto local ultrarrápido com LUT tonal, recuperação de realces, abertura de sombras, **vibrância que protege tons de pele**, ajuste sutil de temperatura, **Unsharp Mask anti-halo**, vinheta e grão 35mm.
-  - Preserva metadados EXIF originais e salva em `Pictures/camera` com qualidade JPEG 92/98/100%.
+  - Preserva metadados EXIF originais e salva em `Pictures/camera` com qualidade JPEG 92/98/100% (padrão 100%).
+  - Captura via **Camera2 API** (Camera2Interop): OIS, foco contínuo, alta qualidade de nitidez/redução de ruído/aberração e pixels quentes.
+
+- **Modo Vídeo em Alta Qualidade**
+  - Grava em **4K / Full HD / HD** (conforme suporte do aparelho) com taxa de bits elevada, OIS + estabilização eletrônica, foco contínuo e áudio do microfone.
+  - Pausa/retomada, seletor de qualidade, tocha (flash ON) e indicador REC com cronômetro.
+  - Arquivos salvos em `Filmes/camera` e miniatura com atalho para reprodução.
 
 - **Guias de Enquadramento & Nível Eletrônico**
   - Grade 3×3 (Regra dos Terços), Proporção Áurea (espiral), Simetria, Silhueta de Retrato e Mesa / Comida (com nível bolha 90° flat-lay!).

@@ -89,7 +89,7 @@ class SettingsStore(private val context: Context) {
             coachingEnabled = prefs[Keys.COACHING] ?: true,
             aspectRatio = prefs[Keys.ASPECT_RATIO]?.let { runCatching { CaptureAspectRatio.valueOf(it) }.getOrNull() }
                 ?: CaptureAspectRatio.RATIO_4_3,
-            jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 98,
+            jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 100,
             autoOpenStudio = prefs[Keys.AUTO_OPEN_STUDIO] ?: false,
             hapticFeedback = prefs[Keys.HAPTICS] ?: true,
             shutterSound = prefs[Keys.SHUTTER_SOUND] ?: false,

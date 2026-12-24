@@ -2,7 +2,13 @@ package br.com.camera.app.ui.screens
 
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
@@ -34,10 +40,13 @@ import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,6 +59,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -94,6 +104,9 @@ fun CameraScreen(
     var focusPoint by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var focusVisible by remember { mutableStateOf(false) }
     var flashAlpha by remember { mutableStateOf(0f) }
+
+    val isVideoMode = state.mode == CameraMode.VIDEO
+    val videoRed = Color(0xFFE53935)
 
     LaunchedEffect(focusPoint, state.manual.focusLocked) {
         if (focusPoint != null && !state.manual.focusLocked) {
@@ -160,7 +173,7 @@ fun CameraScreen(
             CompositionGridOverlay(gridType = state.settings.gridOverlay)
 
             // Live color profile preview (preset or Auto IA recipe computed from the scene)
-            if (state.settings.smartPostProcess) {
+            if (state.settings.smartPostProcess && !isVideoMode) {
                 if (state.selectedPreset == PhotoPreset.AUTO_AI) {
                     LiveRecipeTint(recipe = state.autoAiPreviewRecipe)
                 } else {
@@ -231,8 +244,19 @@ fun CameraScreen(
                     )
                 }
 
-                // Smart Coaching Pill & Expandable Mentor Card
-                if (state.settings.coachingEnabled) {
+                // Recording indicator (replaces coach pill while recording)
+                if (state.isRecording) {
+                    RecordingPill(
+                        elapsedMs = state.recordingDurationMs,
+                        paused = state.isRecordingPaused,
+                        qualityLabel = state.videoQuality.shortLabel,
+                        accent = videoRed,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
+                    )
+                } else if (state.settings.coachingEnabled) {
+                    // Smart Coaching Pill & Expandable Mentor Card
                     CoachHud(
                         scene = state.analysis.scene,
                         tip = state.currentTip,
@@ -257,75 +281,93 @@ fun CameraScreen(
                         .padding(bottom = 12.dp)
                 )
 
-                // Active Preset / Auto IA badge (bottom-right)
-                val autoRecipe = state.autoAiPreviewRecipe
-                val autoHints = buildList {
-                    if (state.analysis.scene != SceneType.BALANCED) add(state.analysis.scene.label)
-                    if (autoRecipe.dehaze > 0.12f) add("−Névoa")
-                    if (autoRecipe.exposureEv > 0.05f) add("+Luz") else if (autoRecipe.exposureEv < -0.05f) add("−Luz")
-                    if (autoRecipe.vibrance > 0.24f) add("+Cor")
-                    if (autoRecipe.shadows > 0.28f) add("+Sombras")
-                    if (autoRecipe.highlights < -0.22f) add("−Realces")
-                    if (autoRecipe.temperature > 0.08f) add("Quente") else if (autoRecipe.temperature < -0.06f) add("Frio")
-                }
-                if (state.selectedPreset != PhotoPreset.AUTO_AI || state.manual.evIndex != 0 || state.settings.smartPostProcess) {
-                    Column(
-                        horizontalAlignment = Alignment.End,
+                // Active Preset / Auto IA badge (bottom-right) or video quality chip
+                if (isVideoMode) {
+                    val evLabel = if (state.manual.evIndex != 0) {
+                        String.format(" · %+.1f EV", state.manual.evIndex * state.manual.evStep)
+                    } else ""
+                    Text(
+                        text = "${state.videoQuality.shortLabel}$evLabel",
+                        color = if (state.isRecording) videoRed else CameraColors.TextPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(10.dp)
-                    ) {
-                        if (state.selectedPreset == PhotoPreset.AUTO_AI && state.settings.smartPostProcess) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(CameraColors.AmberSoft)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = CameraColors.Amber,
-                                    modifier = Modifier.size(10.dp)
-                                )
-                                Spacer(Modifier.width(3.dp))
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(CameraColors.GlassPill)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                } else {
+                    val autoRecipe = state.autoAiPreviewRecipe
+                    val autoHints = buildList {
+                        if (state.analysis.scene != SceneType.BALANCED) add(state.analysis.scene.label)
+                        if (autoRecipe.dehaze > 0.08f) add("−Névoa")
+                        if (autoRecipe.exposureEv > 0.05f) add("+Luz") else if (autoRecipe.exposureEv < -0.05f) add("−Luz")
+                        if (autoRecipe.vibrance > 0.16f) add("+Cor")
+                        if (autoRecipe.shadows > 0.16f) add("+Sombras")
+                        if (autoRecipe.highlights < -0.14f) add("−Realces")
+                        if (autoRecipe.temperature > 0.05f) add("Quente") else if (autoRecipe.temperature < -0.04f) add("Frio")
+                    }
+                    if (state.selectedPreset != PhotoPreset.AUTO_AI || state.manual.evIndex != 0 || state.settings.smartPostProcess) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(10.dp)
+                        ) {
+                            if (state.selectedPreset == PhotoPreset.AUTO_AI && state.settings.smartPostProcess) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(CameraColors.AmberSoft)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = CameraColors.Amber,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = if (autoHints.isEmpty()) "Auto IA"
+                                        else "Auto IA · ${autoHints.take(2).joinToString(" · ")}",
+                                        color = CameraColors.Amber,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            if (state.manual.evIndex != 0) {
+                                if (state.selectedPreset == PhotoPreset.AUTO_AI && state.settings.smartPostProcess) {
+                                    Spacer(Modifier.height(4.dp))
+                                }
                                 Text(
-                                    text = if (autoHints.isEmpty()) "Auto IA"
-                                    else "Auto IA · ${autoHints.take(2).joinToString(" · ")}",
+                                    text = String.format("%+.1f EV", state.manual.evIndex * state.manual.evStep),
                                     color = CameraColors.Amber,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(CameraColors.GlassPill)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
-                        }
-                        if (state.manual.evIndex != 0) {
-                            if (state.selectedPreset == PhotoPreset.AUTO_AI && state.settings.smartPostProcess) {
-                                Spacer(Modifier.height(4.dp))
+                            if (state.selectedPreset != PhotoPreset.AUTO_AI) {
+                                if (state.manual.evIndex != 0) Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = state.selectedPreset.label,
+                                    color = CameraColors.TextPrimary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(CameraColors.GlassPill)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
                             }
-                            Text(
-                                text = String.format("%+.1f EV", state.manual.evIndex * state.manual.evStep),
-                                color = CameraColors.Amber,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(CameraColors.GlassPill)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        if (state.selectedPreset != PhotoPreset.AUTO_AI) {
-                            if (state.manual.evIndex != 0) Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = state.selectedPreset.label,
-                                color = CameraColors.TextPrimary,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(CameraColors.GlassPill)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
                         }
                     }
                 }
@@ -380,7 +422,7 @@ fun CameraScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { viewModel.setMode(mode) }
-                                .padding(horizontal = 13.dp, vertical = 6.dp)
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
                         ) {
                             Text(
                                 text = mode.label,
@@ -402,7 +444,7 @@ fun CameraScreen(
 
                 Spacer(Modifier.height(6.dp))
 
-                // Secondary utility bar (Presets, Pro sliders, Tips Library)
+                // Secondary utility bar (Presets, Pro sliders, Tips Library — or Video quality)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -410,24 +452,39 @@ fun CameraScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    MiniToolButton(
-                        icon = Icons.Rounded.AutoAwesome,
-                        label = state.selectedPreset.label,
-                        active = state.showPresetStrip,
-                        onClick = viewModel::togglePresetStrip
-                    )
-                    MiniToolButton(
-                        icon = Icons.Rounded.Tune,
-                        label = "Ajustes",
-                        active = state.showProSliders,
-                        onClick = viewModel::toggleProSliders
-                    )
-                    MiniToolButton(
-                        icon = Icons.Rounded.Lightbulb,
-                        label = "Dicas Pro",
-                        active = false,
-                        onClick = viewModel::openTipsLibrary
-                    )
+                    if (isVideoMode) {
+                        MiniToolButton(
+                            icon = Icons.Rounded.Videocam,
+                            label = "Qualidade · ${state.videoQuality.shortLabel}",
+                            active = false,
+                            onClick = viewModel::cycleVideoQuality
+                        )
+                        MiniToolButton(
+                            icon = Icons.Rounded.Lightbulb,
+                            label = "Dicas Pro",
+                            active = false,
+                            onClick = viewModel::openTipsLibrary
+                        )
+                    } else {
+                        MiniToolButton(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = state.selectedPreset.label,
+                            active = state.showPresetStrip,
+                            onClick = viewModel::togglePresetStrip
+                        )
+                        MiniToolButton(
+                            icon = Icons.Rounded.Tune,
+                            label = "Ajustes",
+                            active = state.showProSliders,
+                            onClick = viewModel::toggleProSliders
+                        )
+                        MiniToolButton(
+                            icon = Icons.Rounded.Lightbulb,
+                            label = "Dicas Pro",
+                            active = false,
+                            onClick = viewModel::openTipsLibrary
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -458,6 +515,24 @@ fun CameraScreen(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
+                            if (state.lastThumbIsVideo) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(3.dp)
+                                        .size(17.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.65f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.PhotoLibrary,
@@ -468,47 +543,90 @@ fun CameraScreen(
                         }
                     }
 
-                    // Tactile Shutter Button
+                    // Tactile Shutter Button (photo shutter or video record/stop)
                     val shutterScale by animateFloatAsState(
-                        targetValue = if (state.isCapturing) 0.88f else 1f,
+                        targetValue = when {
+                            state.isCapturing -> 0.88f
+                            state.isRecording -> 0.94f
+                            else -> 1f
+                        },
                         label = "shutterScale"
+                    )
+                    val recInnerSize by animateDpAsState(
+                        targetValue = if (isVideoMode && state.isRecording) 30.dp else 64.dp,
+                        label = "recInnerSize"
                     )
                     Box(
                         modifier = Modifier
                             .size(78.dp)
                             .scale(shutterScale)
                             .clip(CircleShape)
-                            .border(3.5.dp, Color.White, CircleShape)
+                            .border(
+                                3.5.dp,
+                                if (isVideoMode && state.isRecording) videoRed else Color.White,
+                                CircleShape
+                            )
                             .clickable { viewModel.onShutterClicked() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (state.countdownRemaining > 0) CameraColors.Danger
-                                    else Color.White
-                                )
-                        )
+                        if (isVideoMode) {
+                            Box(
+                                modifier = Modifier
+                                    .size(recInnerSize)
+                                    .clip(RoundedCornerShape(if (state.isRecording) 9.dp else 32.dp))
+                                    .background(
+                                        if (state.isRecordingPaused) videoRed.copy(alpha = 0.55f)
+                                        else videoRed
+                                    )
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (state.countdownRemaining > 0) CameraColors.Danger
+                                        else Color.White
+                                    )
+                            )
+                        }
                     }
 
-                    // Lens Flip button
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(CameraColors.SurfaceElevated)
-                            .border(0.8.dp, CameraColors.GlassBorder, CircleShape)
-                            .clickable { viewModel.switchLens() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Cameraswitch,
-                            contentDescription = "Virar câmera",
-                            tint = CameraColors.TextPrimary,
-                            modifier = Modifier.size(25.dp)
-                        )
+                    // Lens Flip button (becomes Pause/Resume while recording video)
+                    if (isVideoMode && state.isRecording) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(CameraColors.SurfaceElevated)
+                                .border(0.8.dp, CameraColors.GlassBorder, CircleShape)
+                                .clickable { viewModel.toggleVideoPause() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (state.isRecordingPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = if (state.isRecordingPaused) "Retomar gravação" else "Pausar gravação",
+                                tint = if (state.isRecordingPaused) CameraColors.Amber else CameraColors.TextPrimary,
+                                modifier = Modifier.size(27.dp)
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(CameraColors.SurfaceElevated)
+                                .border(0.8.dp, CameraColors.GlassBorder, CircleShape)
+                                .clickable { viewModel.switchLens() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cameraswitch,
+                                contentDescription = "Virar câmera",
+                                tint = CameraColors.TextPrimary,
+                                modifier = Modifier.size(25.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -664,6 +782,72 @@ fun CameraScreen(
             }
         }
     }
+}
+
+@Composable
+private fun RecordingPill(
+    elapsedMs: Long,
+    paused: Boolean,
+    qualityLabel: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    val transition = rememberInfiniteTransition(label = "recBlink")
+    val dotAlpha by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "recDotAlpha"
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xE60B0D12))
+            .border(0.8.dp, accent.copy(alpha = 0.85f), RoundedCornerShape(50))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .alpha(if (paused) 1f else dotAlpha)
+                .clip(CircleShape)
+                .background(if (paused) CameraColors.Amber else accent)
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = if (paused) "PAUSA" else "REC",
+            color = if (paused) CameraColors.Amber else Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = formatRecordingElapsed(elapsedMs),
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = qualityLabel,
+            color = CameraColors.TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+private fun formatRecordingElapsed(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
 }
 
 /** Keeps taps on the chrome (top bar / bottom deck) from reaching the viewfinder below. */

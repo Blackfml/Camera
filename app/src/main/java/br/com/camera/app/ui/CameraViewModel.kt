@@ -1,20 +1,28 @@
 package br.com.camera.app.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
@@ -38,6 +46,7 @@ import br.com.camera.app.model.ProTipItem
 import br.com.camera.app.model.SceneType
 import br.com.camera.app.model.TimerOption
 import br.com.camera.app.model.TipSeverity
+import br.com.camera.app.model.VideoQuality
 import br.com.camera.app.model.WhiteBalanceMode
 import br.com.camera.app.processing.ImageEnhancer
 import br.com.camera.app.processing.MediaStoreHelper
@@ -53,6 +62,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -75,6 +87,11 @@ data class CameraUiState(
     val maxZoom: Float = 8f,
     val flash: FlashOption = FlashOption.OFF,
     val timer: TimerOption = TimerOption.OFF,
+    val videoQuality: VideoQuality = VideoQuality.FHD,
+    val videoQualities: List<VideoQuality> = emptyList(),
+    val isRecording: Boolean = false,
+    val isRecordingPaused: Boolean = false,
+    val recordingDurationMs: Long = 0L,
     val countdownRemaining: Int = 0,
     val selectedPreset: PhotoPreset = PhotoPreset.AUTO_AI,
     val manual: ManualSettings = ManualSettings(),
@@ -98,6 +115,7 @@ data class CameraUiState(
     val diagnostics: DeviceDiagnostics = DeviceDiagnostics(),
     val lastThumbUri: Uri? = null,
     val lastThumbBitmap: Bitmap? = null,
+    val lastThumbIsVideo: Boolean = false,
     val toastMessage: String? = null,
     // Studio state
     val studioOriginalBitmap: Bitmap? = null,
@@ -188,6 +206,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val owner = activeLifecycleOwner ?: return
         val pv = activePreviewView ?: return
         val st = _state.value
+        val supportedVq = if (st.mode == CameraMode.VIDEO) {
+            cameraController.getSupportedVideoQualities(st.lensFacing)
+        } else {
+            emptyList()
+        }
+        val effectiveVq = when {
+            st.mode != CameraMode.VIDEO -> st.videoQuality
+            supportedVq.contains(st.videoQuality) -> st.videoQuality
+            supportedVq.isNotEmpty() -> supportedVq.first()
+            else -> st.videoQuality
+        }
 
         cameraController.bindCamera(
             lifecycleOwner = owner,
@@ -197,6 +226,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             aspectRatio = st.settings.aspectRatio,
             jpegQuality = st.settings.jpegQuality,
             flash = st.flash,
+            videoQuality = effectiveVq,
             onBound = { minZ, maxZ, evMin, evMax, evStep, isoRange, shutterRange ->
                 _state.update { cur ->
                     val safeZoom = cur.currentZoom.coerceIn(minZ, maxZ)
@@ -208,6 +238,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         supportsManualSensor = cameraController.supportsManualSensor,
                         isoRange = isoRange ?: (100..3200),
                         shutterRangeNs = shutterRange ?: (1_000_000L..250_000_000L),
+                        videoQuality = if (cur.mode == CameraMode.VIDEO) effectiveVq else cur.videoQuality,
+                        videoQualities = if (cur.mode == CameraMode.VIDEO) supportedVq else cur.videoQualities,
                         manual = cur.manual.copy(
                             evMinIndex = evMin,
                             evMaxIndex = evMax,
@@ -230,7 +262,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val now = System.currentTimeMillis()
 
         // Smart Auto EV (only when user isn't in Manual mode and smartAutoEv is active)
-        if (cur.mode != CameraMode.MANUAL && cur.settings.smartAutoEv && !cur.manual.focusLocked) {
+        if (cur.mode != CameraMode.MANUAL && cur.mode != CameraMode.VIDEO && cur.settings.smartAutoEv && !cur.manual.focusLocked) {
             if (now - lastAutoEvMs >= 650L) {
                 lastAutoEvMs = now
                 val desiredStops = SmartCoach.computeAutoEvStops(analysis)
@@ -280,7 +312,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             cur.currentTip
         }
 
-        if (cur.settings.voiceCoaching && newTip.id != lastSpokenTipId && now - lastSpokenMs >= 6000L) {
+        if (cur.settings.voiceCoaching && !cur.isRecording && newTip.id != lastSpokenTipId && now - lastSpokenMs >= 6000L) {
             lastSpokenTipId = newTip.id
             lastSpokenMs = now
             speak(newTip.headline)
@@ -289,7 +321,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // Smart Auto-Capture: face framed + steady hand + level for ~1 second -> shoot alone
         if (cur.settings.smartAutoCapture && cur.screen == AppScreen.CAMERA &&
             !cur.isCapturing && !cur.isProcessing && cur.isCameraReady &&
-            cur.mode != CameraMode.MANUAL && cur.countdownRemaining == 0
+            cur.mode != CameraMode.MANUAL && cur.mode != CameraMode.VIDEO &&
+            !cur.isRecording && cur.countdownRemaining == 0
         ) {
             val ready = analysis.faceCount > 0 && cur.level.isSteady && cur.level.isLevel &&
                 (abs(analysis.centerLuma - analysis.borderLuma) < 55f)
@@ -313,7 +346,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Preview of the Auto IA recipe (refresh ~700ms or when the scene changes) for live tint/HUD
-        val autoPreview = if (now - lastAutoPreviewMs >= 700L || analysis.scene != lastAutoPreviewScene) {
+        val autoPreview = if (cur.mode == CameraMode.VIDEO) {
+            cur.autoAiPreviewRecipe
+        } else if (now - lastAutoPreviewMs >= 700L || analysis.scene != lastAutoPreviewScene) {
             lastAutoPreviewMs = now
             lastAutoPreviewScene = analysis.scene
             ImageEnhancer.buildSmartRecipe(PhotoPreset.AUTO_AI, analysis, enableSmartSceneTuning = true)
@@ -353,25 +388,33 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setMode(mode: CameraMode) {
-        if (_state.value.mode == mode) return
+        val cur = _state.value
+        if (cur.mode == mode) return
+        if (cur.isRecording) {
+            showToast("Pare a gravação antes de trocar de modo")
+            return
+        }
+        countdownJob?.cancel()
         val autoPreset = when (mode) {
             CameraMode.AUTO_PRO -> PhotoPreset.AUTO_AI
             CameraMode.PORTRAIT -> PhotoPreset.PORTRAIT_WARM
             CameraMode.NIGHT -> PhotoPreset.CLEAN_NIGHT
             CameraMode.MANUAL -> PhotoPreset.NATURAL_PRO
+            CameraMode.VIDEO -> cur.selectedPreset
         }
-        val autoZoom = if (mode == CameraMode.PORTRAIT && _state.value.lensFacing == CameraSelector.LENS_FACING_BACK && _state.value.maxZoom >= 2f) {
+        val autoZoom = if (mode == CameraMode.PORTRAIT && cur.lensFacing == CameraSelector.LENS_FACING_BACK && cur.maxZoom >= 2f) {
             2f
         } else {
-            _state.value.currentZoom
+            cur.currentZoom
         }
         _state.update {
             it.copy(
                 mode = mode,
                 selectedPreset = autoPreset,
                 currentZoom = autoZoom,
+                countdownRemaining = 0,
                 showProSliders = mode == CameraMode.MANUAL,
-                showPresetStrip = if (mode == CameraMode.MANUAL) false else it.showPresetStrip
+                showPresetStrip = if (mode == CameraMode.MANUAL || mode == CameraMode.VIDEO) false else it.showPresetStrip
             )
         }
         hapticTick()
@@ -379,6 +422,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun switchLens() {
+        if (_state.value.isRecording) {
+            showToast("Pare a gravação para trocar de câmera")
+            return
+        }
+        if (_state.value.isCapturing) return
         val next = if (_state.value.lensFacing == CameraSelector.LENS_FACING_BACK) {
             CameraSelector.LENS_FACING_FRONT
         } else {
@@ -397,13 +445,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cycleFlash() {
-        val next = when (_state.value.flash) {
-            FlashOption.OFF -> FlashOption.AUTO
-            FlashOption.AUTO -> FlashOption.ON
-            FlashOption.ON -> FlashOption.OFF
+        val cur = _state.value
+        val next = if (cur.mode == CameraMode.VIDEO) {
+            if (cur.flash == FlashOption.OFF) FlashOption.ON else FlashOption.OFF
+        } else {
+            when (cur.flash) {
+                FlashOption.OFF -> FlashOption.AUTO
+                FlashOption.AUTO -> FlashOption.ON
+                FlashOption.ON -> FlashOption.OFF
+            }
         }
         _state.update { it.copy(flash = next) }
-        cameraController.setFlashMode(next)
+        if (cur.mode == CameraMode.VIDEO) {
+            cameraController.setTorch(next == FlashOption.ON && cur.lensFacing == CameraSelector.LENS_FACING_BACK)
+        } else {
+            cameraController.setFlashMode(next)
+        }
         hapticTick()
     }
 
@@ -418,15 +475,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectPreset(preset: PhotoPreset) {
+        if (_state.value.mode == CameraMode.VIDEO) return
         _state.update { it.copy(selectedPreset = preset) }
         hapticTick()
     }
 
     fun togglePresetStrip() {
+        if (_state.value.mode == CameraMode.VIDEO) return
         _state.update { it.copy(showPresetStrip = !it.showPresetStrip, showProSliders = false) }
     }
 
     fun toggleProSliders() {
+        if (_state.value.mode == CameraMode.VIDEO) return
         _state.update { it.copy(showProSliders = !it.showProSliders, showPresetStrip = false) }
     }
 
@@ -435,10 +495,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSettingsSheetVisible(visible: Boolean) {
+        if (visible && _state.value.isRecording) {
+            showToast("Pare a gravação para abrir os ajustes")
+            return
+        }
         _state.update { it.copy(showSettingsSheet = visible) }
     }
 
     fun updateSettings(newSettings: CameraSettings, needsRebind: Boolean = false) {
+        if (_state.value.isRecording && needsRebind) {
+            showToast("Pare a gravação para alterar ajustes da câmera")
+            return
+        }
         _state.update { it.copy(settings = newSettings) }
         viewModelScope.launch { settingsStore.update(newSettings) }
         if (needsRebind) rebindCamera()
@@ -538,6 +606,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val st = _state.value
         if (st.isCapturing || st.isProcessing || !st.isCameraReady) return
 
+        if (st.mode == CameraMode.VIDEO) {
+            if (st.isRecording) {
+                cameraController.stopRecording()
+            } else {
+                startVideoRecording()
+            }
+            return
+        }
+
         if (st.countdownRemaining > 0) {
             countdownJob?.cancel()
             _state.update { it.copy(countdownRemaining = 0) }
@@ -558,6 +635,154 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 executeCapture()
             }
         }
+    }
+
+    // === VIDEO RECORDING ===
+
+    fun cycleVideoQuality() {
+        val cur = _state.value
+        if (cur.mode != CameraMode.VIDEO) return
+        if (cur.isRecording) {
+            showToast("Pare a gravação para mudar a qualidade")
+            return
+        }
+        val list = cur.videoQualities.ifEmpty { VideoQuality.entries }
+        if (list.size <= 1) {
+            showToast("Qualidade máxima suportada: ${cur.videoQuality.label}")
+            return
+        }
+        val idx = list.indexOf(cur.videoQuality).let { if (it < 0) 0 else (it + 1) % list.size }
+        setVideoQuality(list[idx])
+    }
+
+    fun setVideoQuality(quality: VideoQuality) {
+        val cur = _state.value
+        if (cur.isRecording) {
+            showToast("Pare a gravação para mudar a qualidade")
+            return
+        }
+        if (cur.videoQuality == quality) return
+        _state.update { it.copy(videoQuality = quality) }
+        showToast("Qualidade do vídeo: ${quality.label}")
+        hapticTick()
+        if (cur.mode == CameraMode.VIDEO) rebindCamera()
+    }
+
+    private fun startVideoRecording() {
+        val ctx = getApplication<Application>()
+        val st = _state.value
+        if (st.mode != CameraMode.VIDEO || st.isRecording) return
+
+        val withAudio = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val contentValues = ContentValues().apply {
+            val name = "VID_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4"
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/camera")
+            }
+        }
+        val outputOptions = MediaStoreOutputOptions.Builder(
+            ctx.contentResolver,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        ).setContentValues(contentValues).build()
+
+        val started = cameraController.startRecording(
+            context = ctx.applicationContext,
+            outputOptions = outputOptions,
+            withAudio = withAudio
+        ) { event ->
+            handleVideoEvent(event)
+        }
+
+        if (started) {
+            _state.update {
+                it.copy(
+                    isRecording = true,
+                    isRecordingPaused = false,
+                    recordingDurationMs = 0L
+                )
+            }
+            hapticClick()
+            if (!withAudio) {
+                showToast("Gravando sem áudio (permissão de microfone negada)")
+            }
+        } else {
+            showToast("Não foi possível iniciar a gravação")
+        }
+    }
+
+    private fun handleVideoEvent(event: VideoRecordEvent) {
+        when (event) {
+            is VideoRecordEvent.Start -> {
+                _state.update {
+                    it.copy(isRecording = true, isRecordingPaused = false, recordingDurationMs = 0L)
+                }
+            }
+            is VideoRecordEvent.Status -> {
+                val ms = event.recordingStats.recordedDurationNanos / 1_000_000L
+                _state.update { it.copy(isRecording = true, recordingDurationMs = ms) }
+            }
+            is VideoRecordEvent.Pause -> {
+                _state.update { it.copy(isRecordingPaused = true) }
+            }
+            is VideoRecordEvent.Resume -> {
+                _state.update { it.copy(isRecordingPaused = false) }
+            }
+            is VideoRecordEvent.Finalize -> {
+                _state.update {
+                    it.copy(
+                        isRecording = false,
+                        isRecordingPaused = false,
+                        recordingDurationMs = 0L
+                    )
+                }
+                if (event.hasError()) {
+                    val msg = when (event.error) {
+                        VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE -> "Sem espaço para gravar o vídeo"
+                        VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED -> "Limite de tamanho do vídeo atingido"
+                        VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA -> "Gravação cancelada"
+                        VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> "Gravação interrompida"
+                        else -> "Erro ao gravar vídeo (${event.error})"
+                    }
+                    showToast(msg)
+                } else {
+                    val uri = event.outputResults.outputUri
+                    if (uri != Uri.EMPTY) {
+                        showToast("Vídeo salvo em Filmes/camera")
+                        hapticTick()
+                        viewModelScope.launch(Dispatchers.IO) {
+                            val thumb = MediaStoreHelper.loadVideoThumbnail(getApplication(), uri, 180)
+                            withContext(Dispatchers.Main) {
+                                _state.update {
+                                    it.copy(
+                                        lastThumbUri = uri,
+                                        lastThumbBitmap = thumb ?: it.lastThumbBitmap,
+                                        lastThumbIsVideo = true
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    fun toggleVideoPause() {
+        val cur = _state.value
+        if (!cur.isRecording || cur.mode != CameraMode.VIDEO) return
+        if (cur.isRecordingPaused) {
+            cameraController.resumeRecording()
+        } else {
+            cameraController.pauseRecording()
+        }
+        hapticTick()
     }
 
     private fun executeCapture() {
@@ -718,7 +943,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             isProcessing = false,
                             lastThumbUri = finalUri ?: it.lastThumbUri,
-                            lastThumbBitmap = finalThumb ?: it.lastThumbBitmap
+                            lastThumbBitmap = finalThumb ?: it.lastThumbBitmap,
+                            lastThumbIsVideo = false
                         )
                     }
                     if (!snapshot.settings.autoOpenStudio) {
@@ -767,6 +993,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     // === NAVIGATION ===
     fun openTipsLibrary() {
+        if (_state.value.isRecording) {
+            showToast("Pare a gravação antes de abrir as dicas")
+            return
+        }
         _state.update { it.copy(screen = AppScreen.TIPS_LIBRARY, showCoachExpanded = false) }
     }
 
@@ -775,9 +1005,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openStudioForLastPhoto() {
-        val uri = _state.value.lastThumbUri
+        if (_state.value.isRecording) {
+            showToast("Pare a gravação para abrir o Estúdio")
+            return
+        }
+        val st = _state.value
+        val uri = st.lastThumbUri
         if (uri == null) {
             showToast("Tire uma foto primeiro ou importe da galeria")
+            return
+        }
+        if (st.lastThumbIsVideo) {
+            val ctx = getApplication<Application>()
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "video/mp4")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(intent)
+            }.onFailure { showToast("Não foi possível abrir o vídeo") }
             return
         }
         val rawPath = lastOriginalPath
@@ -1155,6 +1401,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 studioAutoSaveUri = savedUri,
                 lastThumbUri = savedUri,
                 lastThumbBitmap = result.second ?: it.lastThumbBitmap,
+                lastThumbIsVideo = false,
                 studioSavedFeedback = "Salvo automaticamente em Pictures/camera ✓"
             )
         }
@@ -1201,6 +1448,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             isStudioWorking = false,
                             lastThumbUri = savedUri ?: it.lastThumbUri,
                             lastThumbBitmap = thumb,
+                            lastThumbIsVideo = false,
                             studioSavedFeedback = if (savedUri != null) "Cópia salva em Pictures/camera ✓" else "Falha ao salvar"
                         )
                     }
@@ -1271,6 +1519,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         clearLeveledFile()
         levelSensor.stop()
+        cameraController.stopRecording()
         cameraController.release()
         runCatching { tts?.stop() }
         runCatching { tts?.shutdown() }

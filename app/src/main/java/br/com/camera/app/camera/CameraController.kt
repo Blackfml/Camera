@@ -16,6 +16,7 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -27,6 +28,14 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
@@ -36,6 +45,7 @@ import br.com.camera.app.model.DeviceDiagnostics
 import br.com.camera.app.model.FlashOption
 import br.com.camera.app.model.LiveAnalysis
 import br.com.camera.app.model.ManualSettings
+import br.com.camera.app.model.VideoQuality
 import br.com.camera.app.model.WhiteBalanceMode
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
@@ -59,6 +69,8 @@ class CameraController(
     private var imageCapture: ImageCapture? = null
     private var previewUseCase: Preview? = null
     private var analysisUseCase: ImageAnalysis? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var activeRecording: Recording? = null
 
     private val detectedFaceCount = AtomicInteger(0)
 
@@ -105,20 +117,28 @@ class CameraController(
         aspectRatio: CaptureAspectRatio,
         jpegQuality: Int,
         flash: FlashOption,
+        videoQuality: VideoQuality,
         onBound: (minZoom: Float, maxZoom: Float, evMin: Int, evMax: Int, evStep: Float, isoRange: IntRange?, shutterRangeNs: LongRange?) -> Unit,
         onError: (Throwable) -> Unit
     ) {
         val provider = cameraProvider ?: return
         currentLensFacing = lensFacing
 
+        activeRecording?.let { runCatching { it.stop() } }
+        activeRecording = null
+        videoCapture = null
+        val isVideoMode = mode == CameraMode.VIDEO
+
         val baseSelector = CameraSelector.Builder()
             .requireLensFacing(lensFacing)
             .build()
 
-        // Use OEM CameraX Extensions where appropriate & available on Redmi/HyperOS
-        val selector = resolveSelectorForMode(baseSelector, mode, lensFacing)
+        // Use OEM CameraX Extensions where appropriate & available on Redmi/HyperOS (photo modes only)
+        val selector = if (isVideoMode) baseSelector else resolveSelectorForMode(baseSelector, mode, lensFacing)
 
-        val targetAspect = when (aspectRatio) {
+        val targetAspect = if (isVideoMode) {
+            AspectRatio.RATIO_16_9
+        } else when (aspectRatio) {
             CaptureAspectRatio.RATIO_16_9 -> AspectRatio.RATIO_16_9
             CaptureAspectRatio.RATIO_4_3, CaptureAspectRatio.RATIO_1_1 -> AspectRatio.RATIO_4_3
         }
@@ -143,18 +163,6 @@ class CameraController(
 
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(previewSelector)
-
-        val captureBuilder = ImageCapture.Builder()
-            .setResolutionSelector(captureSelector)
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-            .setJpegQuality(jpegQuality.coerceIn(85, 100))
-            .setFlashMode(
-                when (flash) {
-                    FlashOption.OFF -> ImageCapture.FLASH_MODE_OFF
-                    FlashOption.AUTO -> ImageCapture.FLASH_MODE_AUTO
-                    FlashOption.ON -> ImageCapture.FLASH_MODE_ON
-                }
-            )
 
         // Apply Camera2 high-quality ISP hints for MediaTek Helio G99-Ultra
         val previewInterop = Camera2Interop.Extender(previewBuilder)
@@ -181,28 +189,104 @@ class CameraController(
             }
         })
 
-        val captureInterop = Camera2Interop.Extender(captureBuilder)
-        captureInterop.setCaptureRequestOption(
-            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-        )
-        captureInterop.setCaptureRequestOption(
-            CaptureRequest.EDGE_MODE,
-            CaptureRequest.EDGE_MODE_HIGH_QUALITY
-        )
-        captureInterop.setCaptureRequestOption(
-            CaptureRequest.NOISE_REDUCTION_MODE,
-            CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
-        )
-        captureInterop.setCaptureRequestOption(
-            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
-            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
-        )
+        // Camera2 still-capture pipeline (photo modes only)
+        val capture: ImageCapture? = if (isVideoMode) {
+            null
+        } else {
+            val captureBuilder = ImageCapture.Builder()
+                .setResolutionSelector(captureSelector)
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setJpegQuality(jpegQuality.coerceIn(85, 100))
+                .setFlashMode(
+                    when (flash) {
+                        FlashOption.OFF -> ImageCapture.FLASH_MODE_OFF
+                        FlashOption.AUTO -> ImageCapture.FLASH_MODE_AUTO
+                        FlashOption.ON -> ImageCapture.FLASH_MODE_ON
+                    }
+                )
+
+            val captureInterop = Camera2Interop.Extender(captureBuilder)
+            captureInterop.setCaptureRequestOption(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+            )
+            captureInterop.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            )
+            captureInterop.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO
+            )
+            captureInterop.setCaptureRequestOption(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            )
+            captureInterop.setCaptureRequestOption(
+                CaptureRequest.HOT_PIXEL_MODE,
+                CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
+            )
+            captureInterop.setCaptureRequestOption(
+                CaptureRequest.EDGE_MODE,
+                CaptureRequest.EDGE_MODE_HIGH_QUALITY
+            )
+            captureInterop.setCaptureRequestOption(
+                CaptureRequest.NOISE_REDUCTION_MODE,
+                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            )
+            captureInterop.setCaptureRequestOption(
+                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+            )
+            captureBuilder.build()
+        }
+
+        // Camera2-based high-quality video pipeline (VIDEO mode only)
+        val videoUseCase: VideoCapture<Recorder>? = if (isVideoMode) {
+            val quality = when (videoQuality) {
+                VideoQuality.UHD -> Quality.UHD
+                VideoQuality.FHD -> Quality.FHD
+                VideoQuality.HD -> Quality.HD
+            }
+            val recorder = Recorder.Builder()
+                .setQualitySelector(
+                    QualitySelector.from(
+                        quality,
+                        FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
+                    )
+                )
+                .setTargetVideoEncodingBitRate(videoQuality.bitrate)
+                .build()
+            val videoBuilder = VideoCapture.Builder(recorder)
+            val videoInterop = Camera2Interop.Extender(videoBuilder)
+            videoInterop.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            )
+            videoInterop.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO
+            )
+            videoInterop.setCaptureRequestOption(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+            )
+            videoInterop.setCaptureRequestOption(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            )
+            videoInterop.setCaptureRequestOption(
+                CaptureRequest.HOT_PIXEL_MODE,
+                CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
+            )
+            videoBuilder.build()
+        } else {
+            null
+        }
 
         val preview = previewBuilder.build().also {
             it.setSurfaceProvider(previewView.surfaceProvider)
         }
-        val capture = captureBuilder.build()
 
         val analysis = ImageAnalysis.Builder()
             .setResolutionSelector(analysisSelector)
@@ -221,18 +305,38 @@ class CameraController(
 
         try {
             provider.unbindAll()
-            val camera = try {
-                provider.bindToLifecycle(lifecycleOwner, selector, preview, capture, analysis)
-            } catch (_: Throwable) {
-                // Fallback without extensions if OEM rejects ImageAnalysis combined with ExtensionMode
-                provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, capture, analysis)
+            val camera: Camera = if (isVideoMode && videoUseCase != null) {
+                try {
+                    provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, videoUseCase, analysis)
+                } catch (_: Throwable) {
+                    // Some devices can't run Preview + Video + Analysis together: drop analysis first
+                    provider.unbindAll()
+                    provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, videoUseCase)
+                }
+            } else if (capture != null) {
+                try {
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture, analysis)
+                } catch (_: Throwable) {
+                    // Fallback without extensions if OEM rejects ImageAnalysis combined with ExtensionMode
+                    provider.unbindAll()
+                    provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, capture, analysis)
+                }
+            } else {
+                throw IllegalStateException("Nenhum caso de uso disponível para o modo selecionado")
             }
 
             activeCamera = camera
             previewUseCase = preview
             imageCapture = capture
+            videoCapture = videoUseCase
             analysisUseCase = analysis
+
+            // In video mode the flash button controls the torch for the back lens
+            runCatching {
+                camera.cameraControl.enableTorch(
+                    isVideoMode && flash == FlashOption.ON && lensFacing == CameraSelector.LENS_FACING_BACK
+                )
+            }
 
             val zoomState = camera.cameraInfo.zoomState.value
             minZoomRatio = zoomState?.minZoomRatio ?: 1f
@@ -275,6 +379,7 @@ class CameraController(
             CameraMode.PORTRAIT -> if (isBokehExtensionAvailable) ExtensionMode.BOKEH else null
             CameraMode.AUTO_PRO -> if (isHdrExtensionAvailable) ExtensionMode.HDR else null
             CameraMode.MANUAL -> null
+            CameraMode.VIDEO -> null
         } ?: return baseSelector
         return runCatching {
             ext.getExtensionEnabledCameraSelector(baseSelector, desiredExtension)
@@ -389,7 +494,69 @@ class CameraController(
         )
     }
 
+    fun setTorch(enabled: Boolean) {
+        runCatching { activeCamera?.cameraControl?.enableTorch(enabled) }
+    }
+
+    fun getSupportedVideoQualities(lensFacing: Int): List<VideoQuality> {
+        val provider = cameraProvider ?: return listOf(VideoQuality.FHD)
+        val info = provider.availableCameraInfos.firstOrNull { it.lensFacing == lensFacing }
+            ?: return listOf(VideoQuality.FHD)
+        val supported = runCatching {
+            Recorder.getVideoCapabilities(info).getSupportedQualities(DynamicRange.SDR)
+        }.getOrNull().orEmpty()
+        val list = VideoQuality.entries.filter { vq ->
+            when (vq) {
+                VideoQuality.UHD -> supported.contains(Quality.UHD)
+                VideoQuality.FHD -> supported.contains(Quality.FHD)
+                VideoQuality.HD -> supported.contains(Quality.HD)
+            }
+        }
+        return list.ifEmpty { listOf(VideoQuality.FHD) }
+    }
+
+    fun startRecording(
+        context: Context,
+        outputOptions: MediaStoreOutputOptions,
+        withAudio: Boolean,
+        onEvent: (VideoRecordEvent) -> Unit
+    ): Boolean {
+        val capture = videoCapture ?: return false
+        if (activeRecording != null) return false
+        return runCatching {
+            var pending = capture.output.prepareRecording(context, outputOptions)
+            if (withAudio) {
+                pending = pending.withAudioEnabled()
+            }
+            val recording = pending.start(mainExecutor) { event: VideoRecordEvent ->
+                if (event is VideoRecordEvent.Finalize) {
+                    activeRecording = null
+                }
+                onEvent(event)
+            }
+            activeRecording = recording
+            true
+        }.getOrElse {
+            activeRecording = null
+            false
+        }
+    }
+
+    fun pauseRecording() {
+        runCatching { activeRecording?.pause() }
+    }
+
+    fun resumeRecording() {
+        runCatching { activeRecording?.resume() }
+    }
+
+    fun stopRecording() {
+        runCatching { activeRecording?.stop() }
+    }
+
     fun release() {
+        runCatching { activeRecording?.stop() }
+        activeRecording = null
         cameraProvider?.unbindAll()
         analysisExecutor.shutdown()
     }

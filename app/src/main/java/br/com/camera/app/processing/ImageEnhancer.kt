@@ -54,108 +54,108 @@ object ImageEnhancer {
         val mean = analysis.meanLuma
         val scene = analysis.scene
 
-        // --- Exposure & tonal balance by scene ---
+        // --- Exposure & tonal balance by scene (conservative: natural look first) ---
         when {
             scene == SceneType.LOW_LIGHT || mean < 78f -> {
-                ev += 0.30f
-                shadows += 0.22f
-                highlights -= 0.08f
-                sharpness -= 0.10f
-                vibrance *= 0.85f
+                ev += 0.20f
+                shadows += 0.12f
+                highlights -= 0.04f
+                sharpness -= 0.06f
+                vibrance *= 0.90f
             }
             scene == SceneType.BACKLIGHT || (analysis.borderLuma - analysis.centerLuma > 42f && analysis.clippedHighlightsPct > 3f) -> {
-                ev += 0.16f
-                shadows += 0.32f
-                highlights -= 0.28f
+                ev += 0.10f
+                shadows += 0.16f
+                highlights -= 0.14f
             }
             scene == SceneType.HARSH_SUN || mean > 178f -> {
-                ev -= 0.14f
-                highlights -= 0.30f
+                ev -= 0.08f
+                highlights -= 0.15f
                 contrast -= 0.03f
-                shadows += 0.08f
-                temp -= 0.04f
+                shadows += 0.04f
+                temp -= 0.02f
             }
         }
 
         if (analysis.clippedHighlightsPct > 4f) {
-            highlights -= (analysis.clippedHighlightsPct / 45f).coerceAtMost(0.24f)
+            highlights -= (analysis.clippedHighlightsPct / 70f).coerceAtMost(0.12f)
         }
         if (analysis.crushedShadowsPct > 10f) {
-            shadows += (analysis.crushedShadowsPct / 55f).coerceAtMost(0.24f)
+            shadows += (analysis.crushedShadowsPct / 80f).coerceAtMost(0.12f)
         }
         if (analysis.stdLuma < 36f) {
-            contrast += 0.12f
-            clarity += 0.10f
-            vibrance += 0.08f
+            contrast += 0.04f
+            clarity += 0.03f
+            vibrance += 0.03f
         }
 
-        // --- Scene-specific colour & detail ---
+        // --- Scene-specific colour & detail (kept subtle to avoid an artificial/HDR look) ---
         when (scene) {
             SceneType.LANDSCAPE -> {
-                dehaze += 0.16f
-                clarity += 0.10f
-                vibrance += 0.10f
-                saturation += 0.03f
-                temp -= 0.04f
-                if (analysis.upperBlueScore > 0.26f) dehaze += 0.05f
+                dehaze += 0.05f
+                clarity += 0.03f
+                vibrance += 0.03f
+                saturation += 0.01f
+                temp -= 0.02f
+                if (analysis.upperBlueScore > 0.26f) dehaze += 0.02f
             }
             SceneType.FOOD_WARM -> {
-                temp += 0.10f
-                vibrance += 0.10f
-                saturation += 0.03f
-                clarity += 0.08f
-                dehaze += 0.06f
+                temp += 0.05f
+                vibrance += 0.03f
+                saturation += 0.01f
+                clarity += 0.02f
+                dehaze += 0.02f
             }
             SceneType.PORTRAIT -> {
-                temp += 0.03f
-                saturation -= 0.04f
-                vibrance += 0.05f
-                shadows += 0.08f
-                sharpness -= 0.06f
-                vignette += 0.05f
+                temp += 0.02f
+                saturation -= 0.03f
+                vibrance += 0.02f
+                shadows += 0.04f
+                sharpness -= 0.04f
+                vignette += 0.02f
             }
             SceneType.HAZY_LENS -> {
-                dehaze += 0.34f
-                clarity += 0.16f
-                contrast += 0.12f
-                vibrance += 0.10f
+                dehaze += 0.12f
+                clarity += 0.04f
+                contrast += 0.04f
+                vibrance += 0.02f
             }
             else -> {}
         }
 
-        // --- Auto white balance from colour cast (keeps golden hour / food warm) ---
+        // --- Gentle auto white balance from colour cast (keeps golden hour / food warm) ---
         if (analysis.warmthScore > 0.15f && scene != SceneType.FOOD_WARM) {
-            temp -= (analysis.warmthScore * 0.55f).coerceIn(0.05f, 0.18f)
+            temp -= (analysis.warmthScore * 0.28f).coerceIn(0.02f, 0.07f)
         } else if (analysis.warmthScore < -0.12f && scene != SceneType.LANDSCAPE) {
-            temp += ((-analysis.warmthScore) * 0.5f).coerceIn(0.05f, 0.16f)
+            temp += ((-analysis.warmthScore) * 0.26f).coerceIn(0.02f, 0.06f)
         }
 
-        // --- Saturation protection / boost ---
+        // --- Saturation protection / gentle boost ---
         when {
             analysis.saturationMean > 0.45f -> {
-                saturation -= 0.06f
-                vibrance -= 0.06f
+                saturation -= 0.04f
+                vibrance -= 0.04f
             }
             analysis.saturationMean < 0.20f -> {
-                vibrance += 0.12f
-                saturation += 0.02f
+                vibrance += 0.05f
+                saturation += 0.01f
             }
         }
 
         return EnhancementRecipe(
-            exposureEv = ev.coerceIn(-1f, 1f),
-            contrast = contrast.coerceIn(-0.45f, 0.45f),
-            highlights = highlights.coerceIn(-0.5f, 0.5f),
-            shadows = shadows.coerceIn(-0.5f, 0.5f),
-            saturation = saturation.coerceIn(-1f, 0.45f),
-            vibrance = vibrance.coerceIn(-0.4f, 0.45f),
-            temperature = temp.coerceIn(-0.45f, 0.45f),
-            tint = tint.coerceIn(-0.45f, 0.45f),
-            sharpness = sharpness.coerceIn(0f, 0.7f),
-            vignette = vignette.coerceIn(0f, 0.55f),
+            exposureEv = ev.coerceIn(-0.8f, 0.8f),
+            contrast = contrast.coerceIn(-0.30f, 0.25f),
+            highlights = highlights.coerceIn(-0.35f, 0.35f),
+            shadows = shadows.coerceIn(-0.35f, 0.35f),
+            saturation = saturation.coerceIn(-1f, 0.25f),
+            vibrance = vibrance.coerceIn(-0.3f, 0.26f),
+            temperature = temp.coerceIn(-0.25f, 0.25f),
+            tint = tint.coerceIn(-0.25f, 0.25f),
+            sharpness = sharpness.coerceIn(0f, 0.35f),
+            vignette = vignette.coerceIn(0f, 0.25f),
             grain = grain.coerceIn(0f, 0.45f),
-            dehaze = dehaze.coerceIn(0f, 0.8f),
-            clarity = clarity.coerceIn(-0.5f, 0.5f)
+            dehaze = dehaze.coerceIn(0f, 0.42f),
+            clarity = clarity.coerceIn(-0.3f, 0.22f)
         )
     }
 
@@ -217,7 +217,7 @@ object ImageEnhancer {
         val grainAmp = recipe.grain * 22f
         val doDehaze = recipe.dehaze > 0.01f
         val doClarity = abs(recipe.clarity) > 0.01f
-        val clarityK = recipe.clarity * 1.15f
+        val clarityK = recipe.clarity * 0.75f
         val doHsl = abs(recipe.hueSat) > 0.01f || abs(recipe.hueLum) > 0.01f
         val hueCenter = recipe.hueTarget * 0.5f + 0.5f // normalize to 0..1 (0=red, 1/6..= yellow..)
 
@@ -300,7 +300,7 @@ object ImageEnhancer {
                     val skinDamp = if (isWarmSkin) 0.42f else 1.0f
 
                     val vibBoost = vibAmount * (1f - curSat) * skinDamp
-                    val dehazeSat = if (doDehaze) recipe.dehaze * 0.45f * (1f - curSat) else 0f
+                    val dehazeSat = if (doDehaze) recipe.dehaze * 0.22f * (1f - curSat) else 0f
                     val finalSat = (satFactor + vibBoost + dehazeSat).coerceIn(0f, 1.9f)
 
                     // 3b. Selective HSL: only shift pixels near the chosen hue center
@@ -391,7 +391,7 @@ object ImageEnhancer {
         val shadowLift = recipe.shadows * 0.36f
         val highlightRecover = recipe.highlights * 0.38f
         val dehaze = recipe.dehaze.coerceIn(0f, 0.8f)
-        val dehazeBlack = dehaze * 0.07f
+        val dehazeBlack = dehaze * 0.045f
 
         for (i in 0..255) {
             var v = (i / 255f) * evGain
@@ -417,7 +417,7 @@ object ImageEnhancer {
             if (dehaze > 0.005f) {
                 v = ((v - dehazeBlack) / (1f - dehazeBlack)).coerceIn(0f, 1f)
                 val centered = v - 0.5f
-                v = (v + dehaze * 0.42f * centered * (1f - 4f * centered * centered) * 1.45f).coerceIn(0f, 1f)
+                v = (v + dehaze * 0.26f * centered * (1f - 4f * centered * centered) * 1.45f).coerceIn(0f, 1f)
             }
 
             lut[i] = (v * 255f).roundToInt().coerceIn(0, 255)
@@ -434,7 +434,7 @@ object ImageEnhancer {
         val h = bitmap.height
         if (w < 3 || h < 3) return
 
-        val amount = strength * 0.72f
+        val amount = strength * 0.58f
         var prevRow = IntArray(w)
         var currRow = IntArray(w)
         var nextRow = IntArray(w)
@@ -472,9 +472,9 @@ object ImageEnhancer {
                 if (edgeMag < 10) {
                     outRow[x] = c
                 } else {
-                    val nr = (cr + (dr * amount).roundToInt().coerceIn(-22, 22)).coerceIn(0, 255)
-                    val ng = (cg + (dg * amount).roundToInt().coerceIn(-22, 22)).coerceIn(0, 255)
-                    val nb = (cb + (db * amount).roundToInt().coerceIn(-22, 22)).coerceIn(0, 255)
+                    val nr = (cr + (dr * amount).roundToInt().coerceIn(-14, 14)).coerceIn(0, 255)
+                    val ng = (cg + (dg * amount).roundToInt().coerceIn(-14, 14)).coerceIn(0, 255)
+                    val nb = (cb + (db * amount).roundToInt().coerceIn(-14, 14)).coerceIn(0, 255)
                     outRow[x] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
                 }
             }
