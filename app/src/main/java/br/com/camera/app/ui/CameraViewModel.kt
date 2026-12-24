@@ -44,6 +44,7 @@ import br.com.camera.app.model.PhotoEvaluation
 import br.com.camera.app.model.PhotoPreset
 import br.com.camera.app.model.ProTipItem
 import br.com.camera.app.model.SceneType
+import br.com.camera.app.model.StudioVariation
 import br.com.camera.app.model.TimerOption
 import br.com.camera.app.model.TipSeverity
 import br.com.camera.app.model.VideoQuality
@@ -53,6 +54,7 @@ import br.com.camera.app.processing.MediaStoreHelper
 import br.com.camera.app.processing.PhotoEvaluator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,6 +81,7 @@ data class CameraUiState(
     val isCameraReady: Boolean = false,
     val isCapturing: Boolean = false,
     val isProcessing: Boolean = false,
+    val pendingCaptures: Int = 0,
     val captureFlashTrigger: Int = 0,
     val mode: CameraMode = CameraMode.AUTO_PRO,
     val lensFacing: Int = CameraSelector.LENS_FACING_BACK,
@@ -123,6 +126,8 @@ data class CameraUiState(
     val studioRecipe: EnhancementRecipe = EnhancementRecipe(),
     val studioPreset: PhotoPreset? = PhotoPreset.AUTO_AI,
     val studioEvaluation: PhotoEvaluation? = null,
+    val studioVariations: List<StudioVariation> = emptyList(),
+    val studioVariationThumbs: Map<String, Bitmap> = emptyMap(),
     val studioSourceUri: Uri? = null,
     val studioOriginalPath: String? = null,
     val studioAutoSaveUri: Uri? = null,
@@ -166,10 +171,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var lastOriginalForUri: Uri? = null
     private var lastCaptureRecipe: EnhancementRecipe? = null
     private var lastCapturePreset: PhotoPreset? = null
+    private data class PendingCapture(val file: File, val snapshot: CameraUiState)
+    private val captureQueue = Channel<PendingCapture>(Channel.UNLIMITED)
+    private val maxPendingCaptures = 12
+
     private var studioAutoSaveJob: Job? = null
     private var studioLeveledPath: String? = null
 
     init {
+        // Sequential background processor: camera stays free for rapid-fire shots
+        viewModelScope.launch(Dispatchers.IO) {
+            for (job in captureQueue) {
+                processCapturedFile(job.file, job.snapshot)
+            }
+        }
         viewModelScope.launch {
             settingsStore.settingsFlow.collect { saved ->
                 _state.update { it.copy(settings = saved) }
@@ -567,6 +582,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(manual = it.manual.copy(focusLocked = false)) }
     }
 
+    fun setPortraitFx(fx: Int) {
+        val cur = _state.value
+        val v = fx.coerceIn(0, 16)
+        if (cur.settings.portraitFx == v) return
+        updateSettings(cur.settings.copy(portraitFx = v))
+        hapticTick()
+    }
+
     fun setEvIndex(index: Int) {
         val cur = _state.value
         val clamped = index.coerceIn(cur.manual.evMinIndex, cur.manual.evMaxIndex)
@@ -604,7 +627,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onShutterClicked() {
         val st = _state.value
-        if (st.isCapturing || st.isProcessing || !st.isCameraReady) return
+        if (st.isCapturing || !st.isCameraReady) return
 
         if (st.mode == CameraMode.VIDEO) {
             if (st.isRecording) {
@@ -785,6 +808,37 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         hapticTick()
     }
 
+    private fun enqueueCapturedFile(savedFile: File, snapshot: CameraUiState) {
+        val cur = _state.value
+        if (cur.pendingCaptures >= maxPendingCaptures) {
+            savedFile.delete()
+            _state.update { it.copy(isCapturing = false) }
+            showToast("Aguarde as fotos da fila serem otimizadas")
+            return
+        }
+        val sent = captureQueue.trySend(PendingCapture(savedFile, snapshot))
+        if (sent.isFailure) {
+            savedFile.delete()
+            _state.update { it.copy(isCapturing = false) }
+            showToast("Não foi possível enfileirar a foto")
+            return
+        }
+        _state.update {
+            it.copy(
+                isCapturing = false,
+                isProcessing = true,
+                pendingCaptures = it.pendingCaptures + 1
+            )
+        }
+    }
+
+    private fun finishPendingCapture() {
+        _state.update { s ->
+            val remaining = (s.pendingCaptures - 1).coerceAtLeast(0)
+            s.copy(pendingCaptures = remaining, isProcessing = remaining > 0)
+        }
+    }
+
     private fun executeCapture() {
         val ctx = getApplication<Application>()
         val st = _state.value
@@ -801,19 +855,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraController.takePhotoToFile(
             outputFile = tempFile,
             onSaved = { savedFile ->
-                _state.update { it.copy(isCapturing = false, isProcessing = true) }
-                processCapturedFile(savedFile, st)
+                enqueueCapturedFile(savedFile, st)
             },
             onError = { err ->
                 tempFile.delete()
-                _state.update { it.copy(isCapturing = false, isProcessing = false) }
+                _state.update { it.copy(isCapturing = false, isProcessing = it.pendingCaptures > 0) }
                 showToast("Falha ao capturar: ${err.localizedMessage ?: "erro"}")
             }
         )
     }
 
-    private fun processCapturedFile(tempFile: File, snapshot: CameraUiState) {
-        viewModelScope.launch(Dispatchers.IO) {
+    private suspend fun processCapturedFile(tempFile: File, snapshot: CameraUiState) {
             val ctx = getApplication<Application>()
             try {
                 // Save untouched original if user enabled it
@@ -844,6 +896,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             oriented = ImageEnhancer.rotateDegrees(oriented, -roll)
                         }
 
+                        // Sensor always captures 4:3 high-res; crop to the chosen output frame
+                        oriented = ImageEnhancer.cropToAspectRatio(oriented, snapshot.settings.aspectRatio)
+
                         val smartTuning = snapshot.selectedPreset == PhotoPreset.AUTO_AI ||
                             snapshot.mode != CameraMode.MANUAL
                         // Analyze the actual captured frame (not the preview stream) so Auto IA
@@ -853,11 +908,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         } else {
                             snapshot.analysis
                         }
-                        val recipe = ImageEnhancer.buildSmartRecipe(
+                        val baseRecipe = ImageEnhancer.buildSmartRecipe(
                             preset = snapshot.selectedPreset,
                             analysis = captureAnalysis,
                             enableSmartSceneTuning = smartTuning
                         )
+                        // Portrait mode: bake adjustable DSLR-like background blur (FX 0..16)
+                        val recipe = if (snapshot.mode == CameraMode.PORTRAIT && snapshot.settings.portraitFx > 0) {
+                            baseRecipe.copy(portraitFx = snapshot.settings.portraitFx)
+                        } else {
+                            baseRecipe
+                        }
                         var enhanced = ImageEnhancer.applyRecipe(oriented, recipe)
 
                         // Optional Leica/Xiaomi-style signature footer
@@ -900,8 +961,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             lastCapturePreset = snapshot.selectedPreset
                         }
 
-                        if (snapshot.settings.autoOpenStudio && finalUri != null) {
+                        if (snapshot.settings.autoOpenStudio && finalUri != null &&
+                            _state.value.pendingCaptures <= 1
+                        ) {
                             val eval = PhotoEvaluator.evaluate(oriented, captureAnalysis)
+                            val variations = ImageEnhancer.buildAutoVariations(captureAnalysis, recipe.portraitFx)
+                            val variationThumbs = buildVariationThumbs(oriented, variations)
                             _state.update {
                                 it.copy(
                                     screen = AppScreen.STUDIO,
@@ -910,6 +975,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                     studioRecipe = recipe,
                                     studioPreset = snapshot.selectedPreset,
                                     studioEvaluation = eval,
+                                    studioVariations = variations,
+                                    studioVariationThumbs = variationThumbs,
                                     studioSourceUri = finalUri,
                                     studioOriginalPath = lastOriginalPath,
                                     studioAutoSaveUri = finalUri,
@@ -941,26 +1008,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 withContext(Dispatchers.Main) {
                     _state.update {
                         it.copy(
-                            isProcessing = false,
                             lastThumbUri = finalUri ?: it.lastThumbUri,
                             lastThumbBitmap = finalThumb ?: it.lastThumbBitmap,
                             lastThumbIsVideo = false
                         )
                     }
-                    if (!snapshot.settings.autoOpenStudio) {
+                    if (!snapshot.settings.autoOpenStudio && _state.value.pendingCaptures <= 1) {
                         val extra = if (snapshot.settings.smartPostProcess) " • ${snapshot.selectedPreset.label}" else ""
                         showToast("Salva em Pictures/camera$extra")
                     }
                 }
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
-                    _state.update { it.copy(isProcessing = false) }
                     showToast("Erro no processamento: ${t.localizedMessage ?: "tente novamente"}")
                 }
             } finally {
                 tempFile.delete()
+                finishPendingCapture()
             }
-        }
     }
 
     private fun decodeSafeForProcessing(file: File, maxDimension: Int = 4200): Bitmap? {
@@ -1038,6 +1103,41 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * Opens the Studio with the real unprocessed capture as "Antes" and the saved enhanced
      * photo (re-rendered from the original with [recipeUsed]) as "Depois".
      */
+    private fun buildVariationThumbs(source: Bitmap, variations: List<StudioVariation>): Map<String, Bitmap> {
+        if (variations.isEmpty()) return emptyMap()
+        val maxDim = maxOf(source.width, source.height).coerceAtLeast(1)
+        val scale = 256f / maxDim
+        val small = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                source,
+                (source.width * scale).roundToInt().coerceAtLeast(1),
+                (source.height * scale).roundToInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            source
+        }
+        val out = HashMap<String, Bitmap>(variations.size)
+        for (v in variations) {
+            runCatching { out[v.id] = ImageEnhancer.applyRecipe(small, v.recipe) }
+        }
+        if (small !== source) small.recycle()
+        return out
+    }
+
+    fun applyStudioVariation(variation: StudioVariation) {
+        _state.update {
+            it.copy(
+                studioRecipe = variation.recipe,
+                studioPreset = PhotoPreset.AUTO_AI,
+                studioSavedFeedback = null
+            )
+        }
+        renderStudioPreview(variation.recipe)
+        showToast("Versão aplicada: ${variation.label}")
+        hapticTick()
+    }
+
     private fun openStudioFromRaw(rawPath: String, processedUri: Uri, recipeUsed: EnhancementRecipe, presetUsed: PhotoPreset?) {
         studioRenderJob?.cancel()
         studioAutoSaveJob?.cancel()
@@ -1048,7 +1148,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 isStudioWorking = true,
                 studioSavedFeedback = null,
                 studioAutoSaveUri = processedUri,
-                studioOriginalPath = rawPath
+                studioOriginalPath = rawPath,
+                studioVariations = emptyList(),
+                studioVariationThumbs = emptyMap()
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1057,7 +1159,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 withContext(Dispatchers.Main) { openStudioForUri(processedUri) }
                 return@launch
             }
-            val evaluation = PhotoEvaluator.evaluate(rawPreview)
+            val analysis = ImageEnhancer.analyzeBitmap(rawPreview)
+            val evaluation = PhotoEvaluator.evaluate(rawPreview, analysis)
+            val variations = ImageEnhancer.buildAutoVariations(analysis, recipeUsed.portraitFx)
+            val variationThumbs = buildVariationThumbs(rawPreview, variations)
             val edited = ImageEnhancer.applyRecipe(rawPreview, recipeUsed)
             withContext(Dispatchers.Main) {
                 _state.update {
@@ -1068,6 +1173,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         studioRecipe = recipeUsed,
                         studioPreset = presetUsed,
                         studioEvaluation = evaluation,
+                        studioVariations = variations,
+                        studioVariationThumbs = variationThumbs,
                         studioSourceUri = processedUri,
                         studioOriginalPath = rawPath,
                         studioAutoSaveUri = processedUri
@@ -1087,7 +1194,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 isStudioWorking = true,
                 studioSavedFeedback = null,
                 studioAutoSaveUri = null,
-                studioOriginalPath = null
+                studioOriginalPath = null,
+                studioVariations = emptyList(),
+                studioVariationThumbs = emptyMap()
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1099,7 +1208,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 return@launch
             }
-            val evaluation = PhotoEvaluator.evaluate(loaded)
+            val analysis = ImageEnhancer.analyzeBitmap(loaded)
+            val evaluation = PhotoEvaluator.evaluate(loaded, analysis)
+            val variations = ImageEnhancer.buildAutoVariations(analysis)
+            val variationThumbs = buildVariationThumbs(loaded, variations)
             val initialRecipe = EnhancementRecipe()
             withContext(Dispatchers.Main) {
                 _state.update {
@@ -1110,6 +1222,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         studioRecipe = initialRecipe,
                         studioPreset = null,
                         studioEvaluation = evaluation,
+                        studioVariations = variations,
+                        studioVariationThumbs = variationThumbs,
                         studioSourceUri = uri,
                         studioAutoSaveUri = null,
                         studioOriginalPath = null
@@ -1122,7 +1236,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun applyStudioAutoEnhance() {
         val cur = _state.value
         val eval = cur.studioEvaluation ?: return
-        val suggested = eval.suggestedRecipe
+        val suggested = eval.suggestedRecipe.copy(portraitFx = cur.studioRecipe.portraitFx)
         if (cur.studioPreset == PhotoPreset.AUTO_AI) {
             _state.update {
                 it.copy(
@@ -1148,11 +1262,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyStudioPreset(preset: PhotoPreset) {
-        val recipe = if (preset == PhotoPreset.AUTO_AI) {
-            _state.value.studioEvaluation?.suggestedRecipe ?: preset.baseRecipe
+        val cur = _state.value
+        val base = if (preset == PhotoPreset.AUTO_AI) {
+            cur.studioEvaluation?.suggestedRecipe ?: preset.baseRecipe
         } else {
             preset.baseRecipe
         }
+        val recipe = base.copy(portraitFx = cur.studioRecipe.portraitFx)
         _state.update { it.copy(studioRecipe = recipe, studioPreset = preset, studioSavedFeedback = null) }
         renderStudioPreview(recipe)
         hapticTick()

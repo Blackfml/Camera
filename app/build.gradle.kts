@@ -12,8 +12,8 @@ android {
         applicationId = "br.com.camera.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.3.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -89,6 +89,9 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraxVersion")
     implementation("androidx.camera:camera-video:$cameraxVersion")
     implementation("androidx.camera:camera-extensions:$cameraxVersion")
+
+    // Offline person segmentation for Portrait mode background blur (bundled model)
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 
     // EXIF metadata preservation and orientation
     implementation("androidx.exifinterface:exifinterface:1.3.7")

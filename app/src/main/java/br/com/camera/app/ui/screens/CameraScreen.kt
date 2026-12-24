@@ -50,6 +50,8 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -92,6 +94,7 @@ import br.com.camera.app.ui.components.PresetCarouselBar
 import br.com.camera.app.ui.components.ProControlsBar
 import br.com.camera.app.ui.theme.CameraColors
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 @Composable
 fun CameraScreen(
@@ -409,6 +412,15 @@ fun CameraScreen(
                     .navigationBarsPadding()
                     .padding(top = 6.dp, bottom = 10.dp)
             ) {
+                // Portrait mode: adjustable background blur (FX 0..16)
+                if (state.mode == CameraMode.PORTRAIT && !isVideoMode) {
+                    PortraitFxRow(
+                        fx = state.settings.portraitFx,
+                        onFxChange = viewModel::setPortraitFx
+                    )
+                    Spacer(Modifier.height(2.dp))
+                }
+
                 // Mode Switcher Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -753,34 +765,85 @@ fun CameraScreen(
             )
         }
 
-        // Processing indicator pill
+        // Background optimization pill (does not block shooting another photo)
         AnimatedVisibility(
             visible = state.isProcessing,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.Center)
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 86.dp, end = 8.dp)
         ) {
+            val pending = state.pendingCaptures
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .background(Color(0xD80A0D12))
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 CircularProgressIndicator(
                     color = CameraColors.Amber,
                     strokeWidth = 2.dp,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(13.dp)
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(7.dp))
                 Text(
-                    text = "Otimizando foto...",
+                    text = if (pending > 1) "Otimizando $pending fotos…" else "Otimizando foto…",
                     color = CameraColors.TextPrimary,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PortraitFxRow(
+    fx: Int,
+    onFxChange: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Tune,
+            contentDescription = null,
+            tint = CameraColors.Amber,
+            modifier = Modifier.size(14.dp)
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = "Desfoque",
+            color = CameraColors.TextPrimary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Slider(
+            value = fx.toFloat(),
+            onValueChange = { onFxChange(it.roundToInt().coerceIn(0, 16)) },
+            valueRange = 0f..16f,
+            steps = 15,
+            colors = SliderDefaults.colors(
+                thumbColor = CameraColors.Amber,
+                activeTrackColor = CameraColors.Amber,
+                inactiveTrackColor = Color.White.copy(alpha = 0.20f)
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 6.dp)
+        )
+        Text(
+            text = "FX $fx",
+            color = CameraColors.Amber,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(40.dp)
+        )
     }
 }
 

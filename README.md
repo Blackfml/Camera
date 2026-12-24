@@ -4,9 +4,19 @@ Aplicativo nativo Android de câmera inteligente e assistente de fotografia dese
 
 ## 📥 Downloads diretos (APKs prontos)
 
-- **[camera-v1.2.0-debug.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.2.0-debug.apk)** — **mais recente**: modo **Vídeo** em alta qualidade (4K/Full HD/HD), captura **Camera2 API** reforçada e **Auto IA mais natural**.
-- **[camera-release.apk (2,2 MB — Recomendado)](https://github.com/Blackfml/Camera/releases/latest/download/camera-release.apk)** — versão otimizada com R8, gerada automaticamente pelo GitHub Actions na release mais recente.
-- **[camera-v1.0.0-release.apk (2,2 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.0.0-release.apk)** — versão estável anterior.
+- **[camera-v1.3.0-debug.apk (55 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.3.0-debug.apk)** — **mais recente**: **Retrato com desfoque real (FX 0–16)**, **captura em sequência sem travar**, **fotos em resolução máxima** e **Estúdio com 5 versões Auto IA**.
+- **[camera-release.apk (Recomendado)](https://github.com/Blackfml/Camera/releases/latest/download/camera-release.apk)** — versão otimizada com R8, gerada automaticamente pelo GitHub Actions na release mais recente.
+- **[camera-v1.2.0-debug.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.2.0-debug.apk)** — versão anterior com Modo Vídeo 4K/FHD/HD.
+
+## ✨ Novidades da v1.3
+
+- **Modo Retrato com desfoque de fundo de verdade (FX 0–16)**: usa segmentação de pessoa do ML Kit (modelo embutido, 100% offline) para manter o sujeito nítido e aplicar bokeh suave no fundo, com fallback de elipse central. O nível **FX** vai de 0 (sem desfoque) a 16 (forte) e é ajustável direto no visor do modo `RETRATO` e no Estúdio (aba Detalhe).
+- **Captura em sequência sem bloqueio**: depois de disparar, a foto é otimizada em segundo plano numa fila (até 12 capturas). Você pode tirar a próxima foto imediatamente; a pill no topo mostra `Otimizando N fotos…` sem bloquear o visor nem o obturador.
+- **Resolução máxima de verdade**: a captura agora usa sempre 4:3 na maior resolução disponível do sensor e recorta para a proporção escolhida (16:9, 1:1 etc.) no processamento — acabando com as fotos 16:9 limitadas a 3,7 MP.
+- **Noite e baixa luz melhores**: nova redução de ruído adaptativa (denoise edge-aware que preserva bordas), receita `CLEAN_NIGHT` recalibrada e otimizações Camera2 no modo Noite (faixa de FPS mais estável, NR/EDGE/HOT_PIXEL em alta qualidade).
+- **Correção do Endireitar/Auto-Level**: o rotate agora recorta o maior retângulo inscrito na mesma proporção — nunca mais bordas pretas ou imagem torta salva pelo autosave do Estúdio.
+- **Estúdio turbinado**: preview maior com modo **tela cheia**, avaliação compacta expansível, **5 versões Auto IA** com miniaturas (`Natural`, `Viva`, `Quente`, `Fria`, `Noturna`), chips de balanço de branco, sliders de **Reduzir ruído** e **FX Retrato**.
+- **Qualidade das fotos reais revisada**: com base em fotos capturadas no Redmi Note 13 Pro 4G, Auto IA ficou mais natural em baixa luz, preserva o gato preto sem esmagar sombras e evita aspecto pálido/artificial.
 
 ## ✨ Novidades da v1.2
 

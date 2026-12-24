@@ -88,6 +88,9 @@ class CameraController(
         private set
 
     private var currentLensFacing: Int = CameraSelector.LENS_FACING_BACK
+    private var currentMode: CameraMode = CameraMode.AUTO_PRO
+    private var nightFpsRange: Range<Int>? = null
+    private var usingNightExtension: Boolean = false
     private var currentManualRanges: Triple<Range<Int>?, Range<Long>?, Range<Int>?> = Triple(null, null, null)
 
     suspend fun initialize(): DeviceDiagnostics {
@@ -123,11 +126,15 @@ class CameraController(
     ) {
         val provider = cameraProvider ?: return
         currentLensFacing = lensFacing
+        currentMode = mode
+        nightFpsRange = null
+        val isVideoMode = mode == CameraMode.VIDEO
+        usingNightExtension = !isVideoMode && mode == CameraMode.NIGHT &&
+            lensFacing == CameraSelector.LENS_FACING_BACK && isNightExtensionAvailable
 
         activeRecording?.let { runCatching { it.stop() } }
         activeRecording = null
         videoCapture = null
-        val isVideoMode = mode == CameraMode.VIDEO
 
         val baseSelector = CameraSelector.Builder()
             .requireLensFacing(lensFacing)
@@ -152,8 +159,13 @@ class CameraController(
             .setAspectRatioStrategy(aspectStrategy)
             .build()
 
+        // Always capture in 4:3 at the highest JPEG resolution (CameraX caps other
+        // aspect ratios at ~1440p on this HAL). processCapturedFile crops to the
+        // user's chosen 16:9 / 1:1 frame afterwards, e.g. 4080x3060 -> 4080x2295.
         val captureSelector = ResolutionSelector.Builder()
-            .setAspectRatioStrategy(aspectStrategy)
+            .setAspectRatioStrategy(
+                AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO)
+            )
             .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
             .build()
 
@@ -319,7 +331,13 @@ class CameraController(
                 } catch (_: Throwable) {
                     // Fallback without extensions if OEM rejects ImageAnalysis combined with ExtensionMode
                     provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, capture, analysis)
+                    try {
+                        provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, capture, analysis)
+                    } catch (_: Throwable) {
+                        // Last resort: some HALs reject high-res JPEG + Analysis together
+                        provider.unbindAll()
+                        provider.bindToLifecycle(lifecycleOwner, baseSelector, preview, capture)
+                    }
                 }
             } else {
                 throw IllegalStateException("Nenhum caso de uso disponível para o modo selecionado")
@@ -359,6 +377,14 @@ class CameraController(
                 if (rIso != null) isoRange = rIso.lower..rIso.upper.coerceAtMost(6400)
                 if (rExp != null) shutterRangeNs = rExp.lower.coerceAtLeast(125_000L)..rExp.upper.coerceAtMost(1_000_000_000L)
                 currentManualRanges = Triple(evState.exposureCompensationRange, rExp, rIso)
+                // Night mode: pick the FPS range with the longest allowed exposure
+                // (lowest min FPS, still capped at >= 10 fps and >= 24 fps max).
+                val fpsRanges = c2Info.getCameraCharacteristic(
+                    CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
+                )
+                nightFpsRange = fpsRanges
+                    ?.filter { it.upper >= 24 && it.lower >= 10 && it.lower < it.upper }
+                    ?.minByOrNull { it.lower }
             }
 
             onBound(minZoomRatio, maxZoomRatio, evMin, evMax, evStep, isoRange, shutterRangeNs)
@@ -376,7 +402,8 @@ class CameraController(
         if (lensFacing != CameraSelector.LENS_FACING_BACK) return baseSelector
         val desiredExtension = when (mode) {
             CameraMode.NIGHT -> if (isNightExtensionAvailable) ExtensionMode.NIGHT else null
-            CameraMode.PORTRAIT -> if (isBokehExtensionAvailable) ExtensionMode.BOKEH else null
+            // Portrait uses the built-in software bokeh (FX 0..16) so blur keeps adjustable
+            CameraMode.PORTRAIT -> null
             CameraMode.AUTO_PRO -> if (isHdrExtensionAvailable) ExtensionMode.HDR else null
             CameraMode.MANUAL -> null
             CameraMode.VIDEO -> null
@@ -463,6 +490,30 @@ class CameraController(
                 CaptureRequest.CONTROL_AE_MODE_ON
             )
             setExposureCompensationIndex(manual.evIndex)
+        }
+
+        // Night mode (OEM-independent fallback): allow longer AE exposures via low FPS floor
+        // and force high-quality ISP noise reduction/edge enhancement for low-light frames.
+        if (currentMode == CameraMode.NIGHT && !isManualMode && !usingNightExtension) {
+            nightFpsRange?.let {
+                optionsBuilder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
+            }
+            optionsBuilder.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO
+            )
+            optionsBuilder.setCaptureRequestOption(
+                CaptureRequest.NOISE_REDUCTION_MODE,
+                CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            )
+            optionsBuilder.setCaptureRequestOption(
+                CaptureRequest.EDGE_MODE,
+                CaptureRequest.EDGE_MODE_HIGH_QUALITY
+            )
+            optionsBuilder.setCaptureRequestOption(
+                CaptureRequest.HOT_PIXEL_MODE,
+                CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
+            )
         }
 
         c2Control.setCaptureRequestOptions(optionsBuilder.build())

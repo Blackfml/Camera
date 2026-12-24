@@ -155,15 +155,18 @@ enum class PhotoPreset(
         label = "Noite",
         subtitle = "Controla luzes fortes e abre sombras sem lavar",
         baseRecipe = EnhancementRecipe(
-            exposureEv = 0.12f,
-            contrast = 0.10f,
-            highlights = -0.24f,
-            shadows = 0.26f,
-            saturation = 0.02f,
-            vibrance = 0.10f,
-            temperature = -0.04f,
-            sharpness = 0.05f,
-            vignette = 0.14f
+            exposureEv = 0.10f,
+            contrast = 0.06f,
+            highlights = -0.22f,
+            shadows = 0.20f,
+            saturation = 0f,
+            vibrance = 0.08f,
+            temperature = -0.01f,
+            sharpness = 0.03f,
+            vignette = 0.08f,
+            dehaze = 0.02f,
+            clarity = 0.02f,
+            noiseReduction = 0.40f
         )
     ),
     FOOD_APPETITE(
@@ -235,7 +238,16 @@ data class EnhancementRecipe(
     val clarity: Float = 0f,         // -0.5 .. +0.5 (local micro-contrast)
     val hueTarget: Float = 0f,       // -1.0 .. +1.0 hue selector (0=off/skin, 0.66=green, 0.22=sky blue)
     val hueSat: Float = 0f,          // -0.5 .. +0.5 selective saturation on hueTarget
-    val hueLum: Float = 0f           // -0.5 .. +0.5 selective luminance on hueTarget
+    val hueLum: Float = 0f,          // -0.5 .. +0.5 selective luminance on hueTarget
+    val noiseReduction: Float = 0f,  // 0.0 .. +0.7 edge-preserving noise cleanup (high ISO / night)
+    val portraitFx: Int = 0          // 0..16 portrait background blur strength (0 = off)
+)
+
+data class StudioVariation(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val recipe: EnhancementRecipe
 )
 
 data class LiveAnalysis(
@@ -362,7 +374,8 @@ data class CameraSettings(
     val signatureStamp: Boolean = false,
     val voiceCoaching: Boolean = false,
     val autoLevelCapture: Boolean = false,
-    val smartAutoCapture: Boolean = false
+    val smartAutoCapture: Boolean = false,
+    val portraitFx: Int = 10
 )
 
 data class LensInfoItem(

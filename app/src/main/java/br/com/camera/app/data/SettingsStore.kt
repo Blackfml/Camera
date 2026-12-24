@@ -15,6 +15,7 @@ import br.com.camera.app.model.GridOverlayType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlin.math.roundToInt
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "camera_settings")
 
@@ -38,6 +39,7 @@ class SettingsStore(private val context: Context) {
         val VOICE_COACHING = booleanPreferencesKey("voice_coaching")
         val AUTO_LEVEL_CAPTURE = booleanPreferencesKey("auto_level_capture")
         val SMART_AUTO_CAPTURE = booleanPreferencesKey("smart_auto_capture")
+        val PORTRAIT_FX = intPreferencesKey("portrait_fx")
         val FAVORITE_RECIPES = stringPreferencesKey("favorite_recipes")
     }
 
@@ -46,7 +48,8 @@ class SettingsStore(private val context: Context) {
     private fun serializeRecipe(r: EnhancementRecipe): String = listOf(
         r.exposureEv, r.contrast, r.highlights, r.shadows, r.saturation,
         r.vibrance, r.temperature, r.tint, r.sharpness, r.vignette,
-        r.grain, r.dehaze, r.clarity, r.hueTarget, r.hueSat, r.hueLum
+        r.grain, r.dehaze, r.clarity, r.hueTarget, r.hueSat, r.hueLum,
+        r.noiseReduction, r.portraitFx.toFloat()
     ).joinToString(",") { String.format("%.4f", it) }
 
     private fun deserializeRecipe(s: String): EnhancementRecipe? {
@@ -58,7 +61,8 @@ class SettingsStore(private val context: Context) {
             temperature = parts[6], tint = parts[7], sharpness = parts[8],
             vignette = parts[9], grain = parts[10], dehaze = parts[11],
             clarity = parts[12], hueTarget = parts[13], hueSat = parts[14],
-            hueLum = parts[15]
+            hueLum = parts[15], noiseReduction = parts.getOrNull(16) ?: 0f,
+            portraitFx = parts.getOrNull(17)?.roundToInt() ?: 0
         )
     }
 
@@ -97,7 +101,8 @@ class SettingsStore(private val context: Context) {
             signatureStamp = prefs[Keys.SIGNATURE_STAMP] ?: false,
             voiceCoaching = prefs[Keys.VOICE_COACHING] ?: false,
             autoLevelCapture = prefs[Keys.AUTO_LEVEL_CAPTURE] ?: false,
-            smartAutoCapture = prefs[Keys.SMART_AUTO_CAPTURE] ?: false
+            smartAutoCapture = prefs[Keys.SMART_AUTO_CAPTURE] ?: false,
+            portraitFx = (prefs[Keys.PORTRAIT_FX] ?: 10).coerceIn(0, 16)
         )
     }
 
@@ -120,6 +125,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.VOICE_COACHING] = settings.voiceCoaching
             prefs[Keys.AUTO_LEVEL_CAPTURE] = settings.autoLevelCapture
             prefs[Keys.SMART_AUTO_CAPTURE] = settings.smartAutoCapture
+            prefs[Keys.PORTRAIT_FX] = settings.portraitFx.coerceIn(0, 16)
         }
     }
 

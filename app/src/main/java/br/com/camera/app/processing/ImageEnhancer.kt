@@ -8,10 +8,12 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.exifinterface.media.ExifInterface
+import br.com.camera.app.model.CaptureAspectRatio
 import br.com.camera.app.model.EnhancementRecipe
 import br.com.camera.app.model.LiveAnalysis
 import br.com.camera.app.model.PhotoPreset
 import br.com.camera.app.model.SceneType
+import br.com.camera.app.model.StudioVariation
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -50,6 +52,7 @@ object ImageEnhancer {
         val grain = base.grain
         var dehaze = base.dehaze
         var clarity = base.clarity
+        var noiseReduction = base.noiseReduction
 
         val mean = analysis.meanLuma
         val scene = analysis.scene
@@ -62,6 +65,7 @@ object ImageEnhancer {
                 highlights -= 0.04f
                 sharpness -= 0.06f
                 vibrance *= 0.90f
+                noiseReduction += 0.18f
             }
             scene == SceneType.BACKLIGHT || (analysis.borderLuma - analysis.centerLuma > 42f && analysis.clippedHighlightsPct > 3f) -> {
                 ev += 0.10f
@@ -142,6 +146,13 @@ object ImageEnhancer {
             }
         }
 
+        // --- Night preset: extra noise cleanup and smoother tonal handling ---
+        if (preset == PhotoPreset.CLEAN_NIGHT) {
+            noiseReduction += 0.10f
+            highlights -= 0.03f
+            shadows += 0.04f
+        }
+
         return EnhancementRecipe(
             exposureEv = ev.coerceIn(-0.8f, 0.8f),
             contrast = contrast.coerceIn(-0.30f, 0.25f),
@@ -155,7 +166,102 @@ object ImageEnhancer {
             vignette = vignette.coerceIn(0f, 0.25f),
             grain = grain.coerceIn(0f, 0.45f),
             dehaze = dehaze.coerceIn(0f, 0.42f),
-            clarity = clarity.coerceIn(-0.3f, 0.22f)
+            clarity = clarity.coerceIn(-0.3f, 0.22f),
+            noiseReduction = noiseReduction.coerceIn(0f, 0.7f)
+        )
+    }
+
+    /**
+     * Generates 5 ready-to-compare Auto IA versions for the Studio, each with a
+     * different focus (natural, vivid colors, warm WB, cool cinematic, high-ISO night).
+     */
+    fun buildAutoVariations(analysis: LiveAnalysis?, portraitFx: Int = 0): List<StudioVariation> {
+        val base = buildSmartRecipe(PhotoPreset.AUTO_AI, analysis, enableSmartSceneTuning = true)
+            .copy(portraitFx = portraitFx)
+        val lowLight = analysis?.scene == SceneType.LOW_LIGHT || (analysis?.meanLuma ?: 128f) < 78f
+
+        fun clamp(r: EnhancementRecipe) = r.copy(
+            exposureEv = r.exposureEv.coerceIn(-0.8f, 0.8f),
+            contrast = r.contrast.coerceIn(-0.3f, 0.3f),
+            highlights = r.highlights.coerceIn(-0.35f, 0.35f),
+            shadows = r.shadows.coerceIn(-0.35f, 0.35f),
+            saturation = r.saturation.coerceIn(-1f, 0.3f),
+            vibrance = r.vibrance.coerceIn(-0.3f, 0.32f),
+            temperature = r.temperature.coerceIn(-0.28f, 0.28f),
+            tint = r.tint.coerceIn(-0.25f, 0.25f),
+            sharpness = r.sharpness.coerceIn(0f, 0.35f),
+            vignette = r.vignette.coerceIn(0f, 0.3f),
+            dehaze = r.dehaze.coerceIn(0f, 0.45f),
+            clarity = r.clarity.coerceIn(-0.3f, 0.22f),
+            noiseReduction = r.noiseReduction.coerceIn(0f, 0.7f)
+        )
+
+        return listOf(
+            StudioVariation(
+                id = "ia_natural",
+                label = "IA Natural",
+                subtitle = "Equilíbrio fiel à cena",
+                recipe = clamp(base)
+            ),
+            StudioVariation(
+                id = "ia_viva",
+                label = "IA Cor Viva",
+                subtitle = "Mais cor e saturação",
+                recipe = clamp(
+                    base.copy(
+                        vibrance = base.vibrance + 0.11f,
+                        saturation = base.saturation + 0.05f,
+                        contrast = base.contrast + 0.03f,
+                        clarity = base.clarity + 0.03f,
+                        dehaze = base.dehaze + 0.03f
+                    )
+                )
+            ),
+            StudioVariation(
+                id = "ia_quente",
+                label = "IA Quente",
+                subtitle = "Balanço de branco dourado",
+                recipe = clamp(
+                    base.copy(
+                        temperature = base.temperature + 0.11f,
+                        tint = base.tint + 0.03f,
+                        highlights = base.highlights - 0.02f,
+                        vibrance = base.vibrance + 0.03f
+                    )
+                )
+            ),
+            StudioVariation(
+                id = "ia_fria",
+                label = "IA Frio Cinema",
+                subtitle = "WB frio e contraste",
+                recipe = clamp(
+                    base.copy(
+                        temperature = base.temperature - 0.10f,
+                        tint = base.tint - 0.02f,
+                        contrast = base.contrast + 0.05f,
+                        highlights = base.highlights - 0.04f,
+                        shadows = base.shadows + 0.04f,
+                        vignette = base.vignette + 0.07f,
+                        saturation = base.saturation - 0.02f
+                    )
+                )
+            ),
+            StudioVariation(
+                id = "ia_noturna",
+                label = "IA Noturno (ISO)",
+                subtitle = if (lowLight) "Sombras + limpeza de ruído" else "Limpeza de ruído e luz suave",
+                recipe = clamp(
+                    base.copy(
+                        exposureEv = base.exposureEv + if (lowLight) 0.16f else 0.06f,
+                        shadows = base.shadows + 0.14f,
+                        highlights = base.highlights - 0.10f,
+                        noiseReduction = 0.45f,
+                        clarity = base.clarity - 0.02f,
+                        sharpness = base.sharpness - 0.03f,
+                        temperature = base.temperature + 0.02f
+                    )
+                )
+            )
         )
     }
 
@@ -218,6 +324,8 @@ object ImageEnhancer {
         val doDehaze = recipe.dehaze > 0.01f
         val doClarity = abs(recipe.clarity) > 0.01f
         val clarityK = recipe.clarity * 0.75f
+        val doNoise = recipe.noiseReduction > 0.02f
+        val noiseK = (recipe.noiseReduction * 0.9f).coerceIn(0f, 0.85f)
         val doHsl = abs(recipe.hueSat) > 0.01f || abs(recipe.hueLum) > 0.01f
         val hueCenter = recipe.hueTarget * 0.5f + 0.5f // normalize to 0..1 (0=red, 1/6..= yellow..)
 
@@ -236,8 +344,8 @@ object ImageEnhancer {
             val dy = y - halfH
             val dy2 = dy * dy
 
-            // Clarity neighbours: copy edge rows inward when at the image border
-            if (doClarity) {
+            // Clarity/denoise neighbours: copy edge rows inward when at the image border
+            if (doClarity || doNoise) {
                 if (y > 0) source.getPixels(prevRow, 0, width, 0, y - 1, width, 1)
                 else System.arraycopy(rowPixels, 0, prevRow, 0, width)
                 if (y + 1 < height) source.getPixels(nextRow, 0, width, 0, y + 1, width, 1)
@@ -251,7 +359,8 @@ object ImageEnhancer {
                 var b = p and 0xFF
 
                 // 0. Clarity: local micro-contrast using simple 4-neighbour average (pre-LUT)
-                if (doClarity) {
+                //    + optional edge-preserving noise cleanup for high-ISO / night shots
+                if (doClarity || doNoise) {
                     var avgR = 0
                     var avgG = 0
                     var avgB = 0
@@ -262,10 +371,22 @@ object ImageEnhancer {
                     if (y + 1 < height) { val q = nextRow[x]; avgR += (q shr 16) and 0xFF; avgG += (q shr 8) and 0xFF; avgB += q and 0xFF; n++ }
                     if (n > 0) {
                         avgR /= n; avgG /= n; avgB /= n
-                        val amount = clarityK
-                        r = (r + (r - avgR) * amount).roundToInt().coerceIn(0, 255)
-                        g = (g + (g - avgG) * amount).roundToInt().coerceIn(0, 255)
-                        b = (b + (b - avgB) * amount).roundToInt().coerceIn(0, 255)
+                        if (doClarity) {
+                            val amount = clarityK
+                            r = (r + (r - avgR) * amount).roundToInt().coerceIn(0, 255)
+                            g = (g + (g - avgG) * amount).roundToInt().coerceIn(0, 255)
+                            b = (b + (b - avgB) * amount).roundToInt().coerceIn(0, 255)
+                        }
+                        if (doNoise) {
+                            // Edge-preserving blend: smooth low-contrast (noise) areas, keep edges
+                            val diff = abs(r - avgR) + abs(g - avgG) + abs(b - avgB)
+                            val w = noiseK * (1f - (diff / 64f)).coerceIn(0f, 1f)
+                            if (w > 0.01f) {
+                                r = (r + (avgR - r) * w).roundToInt().coerceIn(0, 255)
+                                g = (g + (avgG - g) * w).roundToInt().coerceIn(0, 255)
+                                b = (b + (avgB - b) * w).roundToInt().coerceIn(0, 255)
+                            }
+                        }
                     }
                 }
 
@@ -359,6 +480,15 @@ object ImageEnhancer {
         // 6. Fast edge-aware unsharp mask (halo-limited for crisp HP3 detail)
         if (recipe.sharpness > 0.03f) {
             applySubtleUnsharpInPlace(output, recipe.sharpness)
+        }
+
+        // 7. Portrait mode: DSLR-style background blur (subject kept sharp via segmentation)
+        if (recipe.portraitFx > 0) {
+            val blurred = PortraitBlurProcessor.apply(output, recipe.portraitFx)
+            if (blurred !== output) {
+                output.recycle()
+                return blurred
+            }
         }
 
         return output
@@ -571,28 +701,70 @@ object ImageEnhancer {
     }
 
     /**
-     * Rotates a bitmap by an arbitrary angle, expanding canvas to keep all pixels visible.
+     * Center-crops a bitmap to the requested output aspect ratio (the sensor captures
+     * at 4:3 for max resolution, then this gives the user's chosen 16:9 / 1:1 frame).
+     */
+    fun cropToAspectRatio(bitmap: Bitmap, aspect: CaptureAspectRatio): Bitmap {
+        val ratio = aspect.ratioValue
+        val w = bitmap.width
+        val h = bitmap.height
+        val target = if (h > w) 1f / ratio else ratio
+        val current = w.toFloat() / h.toFloat()
+        if (abs(current - target) < 0.008f) return bitmap
+        val newW: Int
+        val newH: Int
+        if (current > target) {
+            newH = h
+            newW = (h * target).roundToInt().coerceIn(1, w)
+        } else {
+            newW = w
+            newH = (w / target).roundToInt().coerceIn(1, h)
+        }
+        val x = ((w - newW) / 2).coerceAtLeast(0)
+        val y = ((h - newH) / 2).coerceAtLeast(0)
+        val cropped = Bitmap.createBitmap(bitmap, x, y, newW, newH)
+        if (cropped !== bitmap) {
+            bitmap.recycle()
+            return cropped
+        }
+        return bitmap
+    }
+
+    /**
+     * Rotates a bitmap by an arbitrary angle and crops to the largest inscribed
+     * rectangle with the original aspect ratio, so no black corners ever appear.
      */
     fun rotateDegrees(bitmap: Bitmap, degrees: Float): Bitmap {
         if (abs(degrees) < 0.5f) return bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        val w = bitmap.width
+        val h = bitmap.height
         val radians = Math.toRadians(degrees.toDouble())
         val cos = abs(kotlin.math.cos(radians)).toFloat()
         val sin = abs(kotlin.math.sin(radians)).toFloat()
-        val newW = (bitmap.width * cos + bitmap.height * sin).roundToInt()
-        val newH = (bitmap.width * sin + bitmap.height * cos).roundToInt()
+        // Largest inscribed axis-aligned rectangle with the same aspect ratio
+        val k1 = w / (w * cos + h * sin)
+        val k2 = h / (w * sin + h * cos)
+        val k = (minOf(k1, k2) * 0.996f).coerceIn(0.2f, 1f)
+        val outW = (w * k).roundToInt().coerceAtLeast(1)
+        val outH = (h * k).roundToInt().coerceAtLeast(1)
+        val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         val matrix = Matrix().apply {
-            postTranslate((newW - bitmap.width) / 2f, (newH - bitmap.height) / 2f)
+            postTranslate(-w / 2f, -h / 2f)
             postRotate(degrees)
+            postScale(k, k)
+            postTranslate(outW / 2f, outH / 2f)
         }
-        return Bitmap.createBitmap(
-            bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true
-        )
+        canvas.drawBitmap(bitmap, matrix, paint)
+        return output
     }
 
     /**
      * Rotates bitmap upright based on EXIF orientation tag.
      */
-    fun applyExifOrientation(bitmap: Bitmap, filePath: String): Bitmap {        val orientation = runCatching {
+    fun applyExifOrientation(bitmap: Bitmap, filePath: String): Bitmap {
+        val orientation = runCatching {
             ExifInterface(filePath).getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
                 ExifInterface.ORIENTATION_NORMAL
