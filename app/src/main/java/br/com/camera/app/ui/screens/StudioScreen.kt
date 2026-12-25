@@ -34,6 +34,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -42,6 +46,13 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Rotate90DegreesCcw
+import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.FilterBAndW
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
@@ -64,6 +75,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +83,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -107,11 +121,17 @@ fun StudioScreen(
         if (uri != null) viewModel.openStudioForUri(uri)
     }
 
+    val lutPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.loadStudioLut(uri)
+    }
     var splitFraction by remember { mutableFloatStateOf(0.55f) }
     var compareEnabled by remember { mutableStateOf(true) }
     var activeTab by remember { mutableStateOf(StudioTab.PRESETS) }
     var fullscreenPreview by remember { mutableStateOf(false) }
     var evalExpanded by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
+    var previewZoom by remember { mutableFloatStateOf(1f) }
+    var previewPan by remember { mutableStateOf(Offset.Zero) }
 
     BackHandler(enabled = fullscreenPreview) { fullscreenPreview = false }
 
@@ -171,6 +191,18 @@ fun StudioScreen(
                     onClick = viewModel::autoLevelStudioPhoto
                 )
                 HeaderIcon(
+                    icon = Icons.Rounded.Rotate90DegreesCcw,
+                    description = "Girar 90°",
+                    tint = CameraColors.TextSecondary,
+                    onClick = viewModel::rotateStudioOriginalClockwise
+                )
+                HeaderIcon(
+                    icon = Icons.Rounded.Collections,
+                    description = "Colagem antes/depois",
+                    tint = CameraColors.Cyan,
+                    onClick = viewModel::shareStudioCollage
+                )
+                HeaderIcon(
                     icon = Icons.AutoMirrored.Rounded.CompareArrows,
                     description = "Antes e depois",
                     tint = if (compareEnabled) CameraColors.Amber else CameraColors.TextSecondary
@@ -180,6 +212,11 @@ fun StudioScreen(
                     description = if (fullscreenPreview) "Sair da tela cheia" else "Tela cheia",
                     tint = if (fullscreenPreview) CameraColors.Amber else CameraColors.TextPrimary
                 ) { fullscreenPreview = !fullscreenPreview }
+                HeaderIcon(
+                    icon = Icons.Rounded.Info,
+                    description = "Histograma e EXIF",
+                    tint = if (showInfo) CameraColors.Amber else CameraColors.TextSecondary
+                ) { showInfo = !showInfo }
                 HeaderIcon(
                     icon = Icons.Rounded.Refresh,
                     description = "Resetar",
@@ -218,6 +255,11 @@ fun StudioScreen(
                                     change.consume()
                                     splitFraction = (change.position.x / size.width.toFloat()).coerceIn(0.05f, 0.95f)
                                 }
+                            } else {
+                                detectTransformGestures { _, pan, zoomChange, _ ->
+                                    previewZoom = (previewZoom * zoomChange).coerceIn(1f, 6f)
+                                    previewPan = if (previewZoom > 1f) previewPan + pan else Offset.Zero
+                                }
                             }
                         }
                 ) {
@@ -229,7 +271,10 @@ fun StudioScreen(
                         bitmap = edited.asImageBitmap(),
                         contentDescription = "Depois",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = previewZoom; scaleY = previewZoom
+                            translationX = previewPan.x; translationY = previewPan.y
+                        }
                     )
 
                     // Original clipped to left side when split enabled
@@ -240,6 +285,10 @@ fun StudioScreen(
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = previewZoom; scaleY = previewZoom
+                                    translationX = previewPan.x; translationY = previewPan.y
+                                }
                                 .drawWithContent {
                                     clipRect(right = size.width * splitFraction) {
                                         this@drawWithContent.drawContent()
@@ -438,6 +487,32 @@ fun StudioScreen(
                 }
             }
 
+            if (showInfo) {
+                StudioInfoPanel(state = state, onClose = { showInfo = false })
+            }
+
+            // Histórico e área de transferência de receitas
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StudioActionChip("Desfazer", Icons.AutoMirrored.Rounded.Undo, enabled = state.studioCanUndo, onClick = viewModel::undoStudioRecipe)
+                StudioActionChip("Refazer", Icons.AutoMirrored.Rounded.Redo, enabled = state.studioCanRedo, onClick = viewModel::redoStudioRecipe)
+                StudioActionChip("Copiar", Icons.Rounded.ContentCopy, enabled = true, onClick = viewModel::copyStudioRecipe)
+                StudioActionChip("Colar", Icons.Rounded.ContentPaste, enabled = state.studioClipboardAvailable, onClick = viewModel::pasteStudioRecipe)
+                StudioActionChip("LUT", Icons.Rounded.FilterBAndW, enabled = true, onClick = { lutPicker.launch(arrayOf("*/*")) })
+                Spacer(Modifier.weight(1f))
+                state.studioLutName?.let { name ->
+                    Text("$name ✕", color = CameraColors.Cyan, fontSize = 9.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { viewModel.clearStudioLut() }.padding(2.dp))
+                }
+                if (previewZoom > 1.01f) {
+                    Text("${"%.1f".format(previewZoom)}×", color = CameraColors.Amber, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { previewZoom = 1f; previewPan = Offset.Zero }.padding(4.dp))
+                }
+            }
+
             // Editing Controls Tabs
             Row(
                 modifier = Modifier
@@ -551,6 +626,29 @@ fun StudioScreen(
                             StudioSlider("Matiz", recipe.tint, -0.45f..0.45f) {
                                 viewModel.updateStudioRecipe(recipe.copy(tint = it))
                             }
+                            Text("Split Toning", color = CameraColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                            StudioSlider("Sombra (força)", recipe.splitShadowSat, -0.5f..0.5f) {
+                                viewModel.updateStudioRecipe(recipe.copy(splitShadowSat = it))
+                            }
+                            StudioSlider("Sombra (matiz)", recipe.splitShadowHue, 0f..1f) {
+                                viewModel.updateStudioRecipe(recipe.copy(splitShadowHue = it))
+                            }
+                            StudioSlider("Luz (força)", recipe.splitHighlightSat, -0.5f..0.5f) {
+                                viewModel.updateStudioRecipe(recipe.copy(splitHighlightSat = it))
+                            }
+                            StudioSlider("Luz (matiz)", recipe.splitHighlightHue, 0f..1f) {
+                                viewModel.updateStudioRecipe(recipe.copy(splitHighlightHue = it))
+                            }
+                            Text("Curva de Tons", color = CameraColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                            StudioSlider("Curva sombras", recipe.curveShadows, -0.5f..0.5f) {
+                                viewModel.updateStudioRecipe(recipe.copy(curveShadows = it))
+                            }
+                            StudioSlider("Curva meios", recipe.curveMids, -0.5f..0.5f) {
+                                viewModel.updateStudioRecipe(recipe.copy(curveMids = it))
+                            }
+                            StudioSlider("Curva luzes", recipe.curveHighlights, -0.5f..0.5f) {
+                                viewModel.updateStudioRecipe(recipe.copy(curveHighlights = it))
+                            }
                         }
                     }
 
@@ -624,6 +722,23 @@ fun StudioScreen(
                             }
                             StudioSlider("Grão 35mm", recipe.grain, 0f..0.45f) {
                                 viewModel.updateStudioRecipe(recipe.copy(grain = it))
+                            }
+                            Text("Geometria e Exportação", color = CameraColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                            StudioSlider("Perspectiva (keystone)", state.studioKeystone, -0.4f..0.4f) {
+                                viewModel.setStudioKeystone(it)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                StudioChoiceChip("Original", state.studioCropRatio == null) { viewModel.setStudioCropRatio(null) }
+                                StudioChoiceChip("1:1", state.studioCropRatio == 1f) { viewModel.setStudioCropRatio(1f) }
+                                StudioChoiceChip("4:5", state.studioCropRatio == 0.8f) { viewModel.setStudioCropRatio(0.8f) }
+                                StudioChoiceChip("16:9", state.studioCropRatio == 16f / 9f) { viewModel.setStudioCropRatio(16f / 9f) }
+                                StudioChoiceChip("9:16", state.studioCropRatio == 9f / 16f) { viewModel.setStudioCropRatio(9f / 16f) }
+                                StudioChoiceChip("Espelhar", state.studioMirror) { viewModel.toggleStudioMirror() }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 5.dp).horizontalScroll(rememberScrollState())) {
+                                StudioChoiceChip("Exportar 1:1", false) { viewModel.exportStudioSocial(1f) }
+                                StudioChoiceChip("Exportar 4:5", false) { viewModel.exportStudioSocial(0.8f) }
+                                StudioChoiceChip("Exportar 9:16", false) { viewModel.exportStudioSocial(9f / 16f) }
                             }
                         }
                     }
@@ -990,6 +1105,62 @@ private fun StudioChoiceChip(
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold
         )
+    }
+}
+
+@Composable
+private fun StudioInfoPanel(state: CameraUiState, onClose: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(10.dp)).background(CameraColors.SurfaceDark)
+            .border(0.7.dp, CameraColors.GlassBorder, RoundedCornerShape(10.dp)).padding(8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("Histograma RGB e EXIF", color = CameraColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("Fechar", color = CameraColors.TextSecondary, fontSize = 10.sp, modifier = Modifier.clickable(onClick = onClose).padding(4.dp))
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val hist = state.studioHistogram
+            Canvas(Modifier.width(118.dp).height(46.dp).clip(RoundedCornerShape(4.dp)).background(Color.Black)) {
+                if (hist != null) {
+                    val maxV = maxOf(hist.r.maxOrNull() ?: 1, hist.g.maxOrNull() ?: 1, hist.b.maxOrNull() ?: 1).coerceAtLeast(1)
+                    fun drawChannel(arr: IntArray, color: Color) {
+                        val path = Path()
+                        arr.forEachIndexed { i, v ->
+                            val x = size.width * i / 31f
+                            val y = size.height * (1f - v.toFloat() / maxV)
+                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(path, color = color, style = Stroke(1.6f))
+                    }
+                    drawChannel(hist.r, Color(0xFFFF5252)); drawChannel(hist.g, Color(0xFF4CAF50)); drawChannel(hist.b, Color(0xFF448AFF))
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                val exif = state.studioExif.ifEmpty { listOf("EXIF" to "Importe ou capture uma foto") }
+                exif.take(4).forEach { (k, v) ->
+                    Text("$k: $v", color = CameraColors.TextSecondary, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioActionChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(CameraColors.SurfaceElevated)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = if (enabled) CameraColors.Amber else CameraColors.TextMuted, modifier = Modifier.size(13.dp))
+        Spacer(Modifier.width(3.dp))
+        Text(label, color = if (enabled) CameraColors.TextPrimary else CameraColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Medium)
     }
 }
 

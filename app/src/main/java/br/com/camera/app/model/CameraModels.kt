@@ -1,8 +1,9 @@
 package br.com.camera.app.model
 
-import android.net.Uri
 import android.util.Size
+import androidx.compose.runtime.Immutable
 
+@Immutable
 enum class CameraMode(val label: String) {
     AUTO_PRO("AUTO IA"),
     PORTRAIT("RETRATO"),
@@ -11,12 +12,38 @@ enum class CameraMode(val label: String) {
     VIDEO("VÍDEO")
 }
 
+enum class VideoCodec(val label: String, val mime: String) {
+    H264("H.264", "video/avc"),
+    HEVC("H.265/HEVC", "video/hevc")
+}
+
+enum class VideoStabilizationMode(val label: String) {
+    OIS_EIS("OIS + EIS"),
+    OIS_ONLY("Só OIS"),
+    OFF("Desligada")
+}
+
+enum class LongExposureMode(val label: String, val durationSec: Int) {
+    OFF("Desligada", 0),
+    TRAILS_2S("Light Trails 2s", 2),
+    TRAILS_4S("Light Trails 4s", 4),
+    TRAILS_8S("Light Trails 8s", 8)
+}
+
+enum class TimelapseInterval(val label: String, val seconds: Int) {
+    OFF("Desligado", 0),
+    ONE("1s", 1),
+    TWO("2s", 2),
+    FIVE("5s", 5)
+}
+
+@Immutable
 enum class VideoQuality(
     val label: String,
     val shortLabel: String,
     val bitrate: Int
 ) {
-    UHD("4K · alta taxa", "4K", 40_000_000),
+    UHD("4K · alta taxa", "4K", 42_000_000),
     FHD("Full HD · alta taxa", "1080p", 20_000_000),
     HD("HD · alta taxa", "720p", 10_000_000)
 }
@@ -222,6 +249,7 @@ enum class PhotoPreset(
     val isMonochrome: Boolean get() = this == BW_EDITORIAL
 }
 
+@Immutable
 data class EnhancementRecipe(
     val exposureEv: Float = 0f,      // -1.0 .. +1.0 (mapped to gain)
     val contrast: Float = 0f,        // -0.5 .. +0.5
@@ -240,9 +268,17 @@ data class EnhancementRecipe(
     val hueSat: Float = 0f,          // -0.5 .. +0.5 selective saturation on hueTarget
     val hueLum: Float = 0f,          // -0.5 .. +0.5 selective luminance on hueTarget
     val noiseReduction: Float = 0f,  // 0.0 .. +0.7 edge-preserving noise cleanup (high ISO / night)
-    val portraitFx: Int = 0          // 0..16 portrait background blur strength (0 = off)
+    val portraitFx: Int = 0,         // 0..16 portrait background blur strength (0 = off)
+    val splitShadowHue: Float = 0.55f,    // split toning: shadow hue 0..1
+    val splitShadowSat: Float = 0f,       // split toning: shadow strength -0.5..0.5
+    val splitHighlightHue: Float = 0.09f, // split toning: highlight hue 0..1
+    val splitHighlightSat: Float = 0f,    // split toning: highlight strength -0.5..0.5
+    val curveShadows: Float = 0f,         // tone curve 5-point offsets -0.5..0.5
+    val curveMids: Float = 0f,
+    val curveHighlights: Float = 0f
 )
 
+@Immutable
 data class StudioVariation(
     val id: String,
     val label: String,
@@ -250,6 +286,7 @@ data class StudioVariation(
     val recipe: EnhancementRecipe
 )
 
+@Immutable
 data class LiveAnalysis(
     val meanLuma: Float = 128f,            // 0..255
     val stdLuma: Float = 50f,              // contrast indicator
@@ -299,6 +336,7 @@ data class CoachingTip(
     val severity: TipSeverity = TipSeverity.GOOD
 )
 
+@Immutable
 data class ManualSettings(
     val evIndex: Int = 0,
     val evMinIndex: Int = -6,
@@ -314,18 +352,7 @@ data class ManualSettings(
     val focusLocked: Boolean = false
 )
 
-data class CapturedPhotoResult(
-    val uri: Uri,
-    val originalUri: Uri? = null,
-    val displayName: String,
-    val width: Int,
-    val height: Int,
-    val appliedPreset: PhotoPreset,
-    val appliedRecipe: EnhancementRecipe,
-    val sceneLabel: String,
-    val capturedAtMillis: Long = System.currentTimeMillis()
-)
-
+@Immutable
 data class PhotoEvaluation(
     val score: Int,                 // 0..100
     val verdict: String,
@@ -357,6 +384,7 @@ enum class TipCategory(val label: String) {
     EDITING("Edição Natural")
 }
 
+@Immutable
 data class CameraSettings(
     val gridOverlay: GridOverlayType = GridOverlayType.THIRDS,
     val showLevel: Boolean = true,
@@ -375,7 +403,21 @@ data class CameraSettings(
     val voiceCoaching: Boolean = false,
     val autoLevelCapture: Boolean = false,
     val smartAutoCapture: Boolean = false,
-    val portraitFx: Int = 10
+    val portraitFx: Int = 10,
+    val videoFps: Int = 30,
+    val videoStabilization: VideoStabilizationMode = VideoStabilizationMode.OIS_EIS,
+    val videoHevc: Boolean = false,
+    val videoMuted: Boolean = false,
+    val torchStrengthLevel: Int = 2,
+    val agslPreview: Boolean = true,
+    val hdrPlusEnabled: Boolean = true,
+    val nightMultiFrameEnabled: Boolean = true,
+    val rawDngEnabled: Boolean = false,
+    val oneHandMode: Boolean = false,
+    val showZebraStripes: Boolean = false,
+    val showFocusPeaking: Boolean = false,
+    val handFreeCapture: Boolean = false,
+    val saveLocationExif: Boolean = false
 )
 
 data class LensInfoItem(
@@ -389,6 +431,7 @@ data class LensInfoItem(
     val supportsRaw: Boolean
 )
 
+@Immutable
 data class DeviceDiagnostics(
     val manufacturer: String = android.os.Build.MANUFACTURER,
     val model: String = android.os.Build.MODEL,
@@ -402,5 +445,8 @@ data class DeviceDiagnostics(
     val supportsBokehExtension: Boolean = false,
     val maxJpegResolution: String = "-",
     val availableLenses: List<LensInfoItem> = emptyList(),
-    val isRedmiNote13Pro: Boolean = false
+    val isRedmiNote13Pro: Boolean = false,
+    val supportsHevc: Boolean = false,
+    val supportedVideoFps: List<Int> = listOf(30),
+    val supportedVideoCodecs: List<VideoCodec> = listOf(VideoCodec.H264)
 )

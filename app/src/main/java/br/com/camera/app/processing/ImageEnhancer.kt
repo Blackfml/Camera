@@ -301,7 +301,12 @@ object ImageEnhancer {
     /**
      * Applies full high-quality enhancement pipeline to a Bitmap (creates a new Bitmap).
      */
-    fun applyRecipe(source: Bitmap, recipe: EnhancementRecipe): Bitmap {
+    fun applyRecipe(
+        source: Bitmap,
+        recipe: EnhancementRecipe,
+        faceCount: Int = 0,
+        onPortraitFallback: (() -> Unit)? = null
+    ): Bitmap {
         val width = source.width
         val height = source.height
         val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -328,6 +333,8 @@ object ImageEnhancer {
         val noiseK = (recipe.noiseReduction * 0.9f).coerceIn(0f, 0.85f)
         val doHsl = abs(recipe.hueSat) > 0.01f || abs(recipe.hueLum) > 0.01f
         val hueCenter = recipe.hueTarget * 0.5f + 0.5f // normalize to 0..1 (0=red, 1/6..= yellow..)
+        val doSplit = abs(recipe.splitShadowSat) > 0.005f || abs(recipe.splitHighlightSat) > 0.005f
+        val doCurve = abs(recipe.curveShadows) > 0.005f || abs(recipe.curveMids) > 0.005f || abs(recipe.curveHighlights) > 0.005f
 
         val halfW = width * 0.5f
         val halfH = height * 0.5f
@@ -468,6 +475,34 @@ object ImageEnhancer {
                     bf += n
                 }
 
+                if (doSplit) {
+                    val lumN = (0.299f * rf + 0.587f * gf + 0.114f * bf) / 255f
+                    val shadowMask = (1f - lumN).coerceIn(0f, 1f).let { it * it }
+                    val highMask = lumN.coerceIn(0f, 1f).let { it * it }
+                    if (abs(recipe.splitShadowSat) > 0.005f) {
+                        val s = recipe.splitShadowSat * shadowMask * 70f
+                        val h = recipe.splitShadowHue
+                        rf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.0f))) * s
+                        gf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.333f))) * s
+                        bf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.667f))) * s
+                    }
+                    if (abs(recipe.splitHighlightSat) > 0.005f) {
+                        val s = recipe.splitHighlightSat * highMask * 70f
+                        val h = recipe.splitHighlightHue
+                        rf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.0f))) * s
+                        gf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.333f))) * s
+                        bf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.667f))) * s
+                    }
+                }
+                if (doCurve) {
+                    val lumN = (0.299f * rf + 0.587f * gf + 0.114f * bf) / 255f
+                    val n = lumN.coerceIn(0f, 1f)
+                    val lift = (recipe.curveShadows * (1f - n) * (1f - n) +
+                        recipe.curveMids * 4f * n * (1f - n) +
+                        recipe.curveHighlights * n * n) * 58f
+                    rf += lift; gf += lift; bf += lift
+                }
+
                 val ri = rf.roundToInt().coerceIn(0, 255)
                 val gi = gf.roundToInt().coerceIn(0, 255)
                 val bi = bf.roundToInt().coerceIn(0, 255)
@@ -484,7 +519,12 @@ object ImageEnhancer {
 
         // 7. Portrait mode: DSLR-style background blur (subject kept sharp via segmentation)
         if (recipe.portraitFx > 0) {
-            val blurred = PortraitBlurProcessor.apply(output, recipe.portraitFx)
+            val blurred = PortraitBlurProcessor.apply(
+                bitmap = output,
+                fx = recipe.portraitFx,
+                faceCount = faceCount,
+                onFallback = onPortraitFallback
+            )
             if (blurred !== output) {
                 output.recycle()
                 return blurred
@@ -912,31 +952,74 @@ object ImageEnhancer {
         )
     }
 
+    private val PRESERVED_EXIF_TAGS = listOf(
+        ExifInterface.TAG_MAKE,
+        ExifInterface.TAG_MODEL,
+        ExifInterface.TAG_LENS_MAKE,
+        ExifInterface.TAG_LENS_MODEL,
+        ExifInterface.TAG_DATETIME,
+        ExifInterface.TAG_DATETIME_ORIGINAL,
+        ExifInterface.TAG_DATETIME_DIGITIZED,
+        ExifInterface.TAG_OFFSET_TIME,
+        ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+        ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
+        ExifInterface.TAG_EXPOSURE_TIME,
+        ExifInterface.TAG_F_NUMBER,
+        ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+        ExifInterface.TAG_FOCAL_LENGTH,
+        ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,
+        ExifInterface.TAG_APERTURE_VALUE,
+        ExifInterface.TAG_SHUTTER_SPEED_VALUE,
+        ExifInterface.TAG_BRIGHTNESS_VALUE,
+        ExifInterface.TAG_EXPOSURE_BIAS_VALUE,
+        ExifInterface.TAG_EXPOSURE_MODE,
+        ExifInterface.TAG_EXPOSURE_PROGRAM,
+        ExifInterface.TAG_METERING_MODE,
+        ExifInterface.TAG_LIGHT_SOURCE,
+        ExifInterface.TAG_FLASH,
+        ExifInterface.TAG_WHITE_BALANCE,
+        ExifInterface.TAG_COLOR_SPACE,
+        ExifInterface.TAG_SCENE_CAPTURE_TYPE,
+        ExifInterface.TAG_DIGITAL_ZOOM_RATIO,
+        ExifInterface.TAG_MAX_APERTURE_VALUE,
+        ExifInterface.TAG_SUBJECT_DISTANCE,
+        ExifInterface.TAG_GPS_LATITUDE,
+        ExifInterface.TAG_GPS_LATITUDE_REF,
+        ExifInterface.TAG_GPS_LONGITUDE,
+        ExifInterface.TAG_GPS_LONGITUDE_REF,
+        ExifInterface.TAG_GPS_ALTITUDE,
+        ExifInterface.TAG_GPS_ALTITUDE_REF,
+        ExifInterface.TAG_GPS_TIMESTAMP,
+        ExifInterface.TAG_GPS_DATESTAMP,
+        ExifInterface.TAG_GPS_PROCESSING_METHOD
+    )
+
     /**
-     * Copies essential photography EXIF tags from source JPEG to processed JPEG.
+     * Copies all photography EXIF tags (camera/exposure/GPS/lens/etc.) from source JPEG to
+     * processed JPEG, normalizing orientation and writing the Camera catalog description.
      */
     fun copyExif(sourcePath: String, destPath: String, description: String) {
         runCatching {
-            val src = ExifInterface(sourcePath)
             val dst = ExifInterface(destPath)
-            val tags = listOf(
-                ExifInterface.TAG_MAKE,
-                ExifInterface.TAG_MODEL,
-                ExifInterface.TAG_DATETIME,
-                ExifInterface.TAG_DATETIME_ORIGINAL,
-                ExifInterface.TAG_EXPOSURE_TIME,
-                ExifInterface.TAG_F_NUMBER,
-                ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
-                ExifInterface.TAG_FOCAL_LENGTH,
-                ExifInterface.TAG_WHITE_BALANCE,
-                ExifInterface.TAG_GPS_LATITUDE,
-                ExifInterface.TAG_GPS_LATITUDE_REF,
-                ExifInterface.TAG_GPS_LONGITUDE,
-                ExifInterface.TAG_GPS_LONGITUDE_REF
-            )
-            for (tag in tags) {
-                src.getAttribute(tag)?.let { dst.setAttribute(tag, it) }
+            runCatching {
+                val src = ExifInterface(sourcePath)
+                for (tag in PRESERVED_EXIF_TAGS) {
+                    src.getAttribute(tag)?.let { value ->
+                        if (value.isNotEmpty()) dst.setAttribute(tag, value)
+                    }
+                }
             }
+            dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            dst.setAttribute(ExifInterface.TAG_SOFTWARE, "camera (Motor Inteligente G99)")
+            dst.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, description)
+            dst.saveAttributes()
+        }
+    }
+
+    /** Writes only catalog metadata when no source EXIF is available. */
+    fun writeDescription(destPath: String, description: String) {
+        runCatching {
+            val dst = ExifInterface(destPath)
             dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
             dst.setAttribute(ExifInterface.TAG_SOFTWARE, "camera (Motor Inteligente G99)")
             dst.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, description)

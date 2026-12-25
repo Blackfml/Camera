@@ -2,13 +2,18 @@ package br.com.camera.app.camera
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.ImageFormat
+import android.graphics.Matrix
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.os.Build
 import android.util.Range
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -23,6 +28,7 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProcessingUtil
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -48,14 +54,18 @@ import br.com.camera.app.model.FlashOption
 import br.com.camera.app.model.LiveAnalysis
 import br.com.camera.app.model.ManualSettings
 import br.com.camera.app.model.VideoQuality
+import br.com.camera.app.model.VideoStabilizationMode
 import br.com.camera.app.model.WhiteBalanceMode
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
 
 @ExperimentalCamera2Interop
 class CameraController(
@@ -73,6 +83,10 @@ class CameraController(
     private var analysisUseCase: ImageAnalysis? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
+    private data class PendingSnapshot(val file: File, val callback: (Boolean) -> Unit)
+    private val pendingSnapshot = AtomicReference<PendingSnapshot?>(null)
+    @Volatile private var torchOn = false
+    @Volatile private var torchStrengthLevel: Int = 2
 
     private val detectedFaceCount = AtomicInteger(0)
 
@@ -170,6 +184,7 @@ class CameraController(
     }
 
     @SuppressLint("RestrictedApi")
+    @Suppress("UNUSED_PARAMETER")
     fun bindCamera(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
@@ -179,6 +194,9 @@ class CameraController(
         jpegQuality: Int,
         flash: FlashOption,
         videoQuality: VideoQuality,
+        videoFps: Int = 30,
+        stabilizationMode: VideoStabilizationMode = VideoStabilizationMode.OIS_EIS,
+        preferHevc: Boolean = false,
         useUltraWide: Boolean = false,
         onBound: (minZoom: Float, maxZoom: Float, evMin: Int, evMax: Int, evStep: Float, isoRange: IntRange?, shutterRangeNs: LongRange?) -> Unit,
         onError: (Throwable) -> Unit
@@ -263,11 +281,14 @@ class CameraController(
             val previewInterop = Camera2Interop.Extender(previewBuilder)
             previewInterop.setCaptureRequestOption(
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                if (isVideoMode && stabilizationMode == VideoStabilizationMode.OFF)
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
+                else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
             )
             previewInterop.setCaptureRequestOption(
                 CaptureRequest.CONTROL_AF_MODE,
-                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                if (isVideoMode) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
             )
             previewInterop.setCaptureRequestOption(
                 CaptureRequest.STATISTICS_FACE_DETECT_MODE,
@@ -348,6 +369,16 @@ class CameraController(
                 VideoQuality.FHD -> Quality.FHD
                 VideoQuality.HD -> Quality.HD
             }
+            val supportedFps = getSupportedVideoFps(lensFacing)
+            val fps = if (supportedFps.contains(videoFps)) videoFps else 30
+            val requestedFpsRange = resolveFpsRange(lensFacing, fps) ?: Range(fps, fps)
+            // Bitrate tuned for the Helio G99 encoder: ~20 Mbps at 1080p30, 28–35 Mbps at
+            // 1080p60, and 42 Mbps only when the device genuinely advertises 4K capture.
+            val bitrate = when (videoQuality) {
+                VideoQuality.UHD -> 42_000_000
+                VideoQuality.FHD -> if (fps >= 60) 32_000_000 else 20_000_000
+                VideoQuality.HD -> if (fps >= 60) 18_000_000 else 10_000_000
+            }
             val recorder = Recorder.Builder()
                 .setQualitySelector(
                     QualitySelector.from(
@@ -355,30 +386,42 @@ class CameraController(
                         FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
                     )
                 )
-                .setTargetVideoEncodingBitRate(videoQuality.bitrate)
+                .setTargetVideoEncodingBitRate(bitrate)
                 .build()
             val videoBuilder = VideoCapture.Builder(recorder)
+                .setTargetFrameRate(requestedFpsRange)
+            val videoInterop = Camera2Interop.Extender(videoBuilder)
+            // Continuous-video AF avoids the focus hunting/jumps of still-photo AF.
+            videoInterop.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+            )
+            // These three are safe even on the restricted ultra-wide auxiliary lens: they
+            // keep LED anti-banding, high-quality hot-pixel correction and smooth AF at 0.6x.
+            videoInterop.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO
+            )
+            videoInterop.setCaptureRequestOption(
+                CaptureRequest.HOT_PIXEL_MODE,
+                CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
+            )
             if (!usingWide) {
-                val videoInterop = Camera2Interop.Extender(videoBuilder)
                 videoInterop.setCaptureRequestOption(
-                    CaptureRequest.CONTROL_AF_MODE,
-                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                    requestedFpsRange
                 )
-                videoInterop.setCaptureRequestOption(
-                    CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
-                    CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO
-                )
+                val oisOn = stabilizationMode != VideoStabilizationMode.OFF
+                val eisOn = stabilizationMode == VideoStabilizationMode.OIS_EIS
                 videoInterop.setCaptureRequestOption(
                     CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                    if (oisOn) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                    else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
                 )
                 videoInterop.setCaptureRequestOption(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-                )
-                videoInterop.setCaptureRequestOption(
-                    CaptureRequest.HOT_PIXEL_MODE,
-                    CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
+                    if (eisOn) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                 )
             }
             videoBuilder.build()
@@ -396,13 +439,17 @@ class CameraController(
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
             .also {
-                it.setAnalyzer(
-                    analysisExecutor,
-                    FrameAnalyzer(
-                        faceCountProvider = { detectedFaceCount.get() },
-                        onAnalysis = onAnalysis
-                    )
+                val analyzer = FrameAnalyzer(
+                    faceCountProvider = { detectedFaceCount.get() },
+                    onAnalysis = onAnalysis
                 )
+                it.setAnalyzer(analysisExecutor) { image ->
+                    val pending = pendingSnapshot.getAndSet(null)
+                    if (pending != null) {
+                        captureSnapshotFromImage(image, pending)
+                    }
+                    analyzer.analyze(image)
+                }
             }
 
         try {
@@ -439,13 +486,10 @@ class CameraController(
             videoCapture = videoUseCase
             analysisUseCase = analysis
 
-            // In video mode the flash button controls the torch for the back lens
-            runCatching {
-                camera.cameraControl.enableTorch(
-                    isVideoMode && flash == FlashOption.ON &&
-                        lensFacing == CameraSelector.LENS_FACING_BACK && !usingWide
-                )
-            }
+            // In video mode the flash button controls the torch for the back lens.
+            torchOn = isVideoMode && flash == FlashOption.ON &&
+                lensFacing == CameraSelector.LENS_FACING_BACK && !usingWide
+            applyTorchState()
 
             val zoomState = camera.cameraInfo.zoomState.value
             val nativeMin = zoomState?.minZoomRatio ?: 1f
@@ -664,9 +708,62 @@ class CameraController(
         )
     }
 
-    fun setTorch(enabled: Boolean) {
-        runCatching { activeCamera?.cameraControl?.enableTorch(enabled) }
+    fun setTargetRotation(rotation: Int) {
+        runCatching { imageCapture?.targetRotation = rotation }
+        runCatching { videoCapture?.targetRotation = rotation }
+        runCatching { previewUseCase?.targetRotation = rotation }
     }
+
+    fun setTorch(enabled: Boolean) {
+        torchOn = enabled
+        applyTorchState()
+    }
+
+    private fun cameraCharacteristicsForFacing(lensFacing: Int): CameraCharacteristics? {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
+        val info = cameraProvider?.availableCameraInfos?.firstOrNull { it.lensFacing == lensFacing }
+        val id = info?.let { runCatching { Camera2CameraInfo.from(it).cameraId }.getOrNull() }
+        if (id == null) return null
+        return runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+    }
+
+    private fun fpsRanges(lensFacing: Int): List<Range<Int>> = runCatching {
+        cameraCharacteristicsForFacing(lensFacing)
+            ?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.toList()
+    }.getOrNull().orEmpty()
+
+    fun getSupportedVideoFps(lensFacing: Int): List<Int> {
+        val ranges = fpsRanges(lensFacing)
+        if (ranges.isEmpty()) return listOf(30)
+        val list = mutableListOf<Int>()
+        if (ranges.any { it.lower <= 24 && it.upper >= 24 }) list.add(24)
+        if (ranges.any { it.lower <= 30 && it.upper >= 30 }) list.add(30)
+        if (ranges.any { it.lower <= 60 && it.upper >= 60 }) list.add(60)
+        if (list.isEmpty()) list.add(30)
+        return list
+    }
+
+    private fun resolveFpsRange(lensFacing: Int, fps: Int): Range<Int>? {
+        val ranges = fpsRanges(lensFacing)
+        if (ranges.isEmpty()) return null
+        // Exact fixed range (e.g. [60,60]) is ideal; otherwise use the narrowest range
+        // containing the requested FPS, preferring one whose upper bound matches it.
+        val candidates = ranges.filter { it.lower <= fps && it.upper >= fps }
+        return candidates.minWithOrNull(
+            compareBy<Range<Int>> { if (it.lower == fps && it.upper == fps) 0 else 1 }
+                .thenBy { abs(it.upper - fps) * 10 + (it.upper - it.lower) }
+        ) ?: ranges.filter { it.upper >= fps }.minByOrNull { it.upper - fps }
+            ?: ranges.maxByOrNull { it.upper }
+    }
+
+    fun isHevcEncoderAvailable(): Boolean = runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            info.isEncoder && info.supportedTypes.any {
+                it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
+            }
+        }
+    }.getOrDefault(false)
 
     fun getSupportedVideoQualities(lensFacing: Int): List<VideoQuality> {
         val provider = cameraProvider ?: return listOf(VideoQuality.FHD)
@@ -683,6 +780,62 @@ class CameraController(
             }
         }
         return list.ifEmpty { listOf(VideoQuality.FHD) }
+    }
+
+    fun setTorchStrength(level: Int) {
+        torchStrengthLevel = level.coerceIn(1, 3)
+        applyTorchState()
+    }
+
+    private fun applyTorchState() {
+        val camera = activeCamera ?: return
+        val ctx = context
+        if (torchOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val applied = runCatching {
+                val manager = ctx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return@runCatching false
+                val id = Camera2CameraInfo.from(camera.cameraInfo).cameraId
+                val chars = manager.getCameraCharacteristics(id)
+                val maxLevel = chars.get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL) ?: 1
+                if (maxLevel <= 1) return@runCatching false
+                val level = when (torchStrengthLevel) {
+                    1 -> (maxLevel / 3).coerceAtLeast(1)
+                    2 -> ((maxLevel * 2) / 3).coerceAtLeast(1)
+                    else -> maxLevel
+                }
+                manager.turnOnTorchWithStrengthLevel(id, level)
+                true
+            }.getOrDefault(false)
+            if (applied) return
+        }
+        runCatching { camera.cameraControl.enableTorch(torchOn) }
+    }
+
+    fun takeVideoSnapshot(outputFile: File, onComplete: (Boolean) -> Unit) {
+        if (activeRecording == null) {
+            onComplete(false)
+            return
+        }
+        pendingSnapshot.set(PendingSnapshot(outputFile, onComplete))
+    }
+
+    @SuppressLint("RestrictedApi")
+    private fun captureSnapshotFromImage(image: androidx.camera.core.ImageProxy, pending: PendingSnapshot) {
+        val ok = runCatching {
+            val bitmap = ImageProcessingUtil.convertYUVToBitmap(image)
+            val rotation = image.imageInfo.rotationDegrees
+            val oriented = if (rotation != 0) {
+                val m = Matrix().apply { postRotate(rotation.toFloat()) }
+                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true).also {
+                    if (it !== bitmap) bitmap.recycle()
+                }
+            } else bitmap
+            FileOutputStream(pending.file).use { out ->
+                oriented.compress(Bitmap.CompressFormat.JPEG, 94, out)
+            }
+            oriented.recycle()
+            true
+        }.getOrDefault(false)
+        mainExecutor.execute { pending.callback(ok) }
     }
 
     fun startRecording(

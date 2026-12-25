@@ -1,12 +1,12 @@
 package br.com.camera.app.processing
 
 import android.graphics.Bitmap
+import android.util.LruCache
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.Segmenter
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
-import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
@@ -22,10 +22,14 @@ import kotlin.math.sqrt
 object PortraitBlurProcessor {
 
     private class MaskData(val width: Int, val height: Int, val confidence: FloatArray)
+    private class MaskEntry(val mask: MaskData?)
 
-    private val lock = Any()
-    private var cachedSourceRef: WeakReference<Bitmap>? = null
-    private var cachedMask: MaskData? = null
+    // Small LRU keeps the last 3 masks (keyed by bitmap hash + dimensions) for rapid FX changes.
+    private val maskCache = object : LruCache<String, MaskEntry>(3) {}
+    private val inferenceLock = Any()
+
+    private fun maskKey(bitmap: Bitmap): String =
+        "${bitmap.hashCode()}_${bitmap.width}x${bitmap.height}"
 
     private val segmenter: Segmenter by lazy {
         val options = SelfieSegmenterOptions.Builder()
@@ -35,16 +39,26 @@ object PortraitBlurProcessor {
         Segmentation.getClient(options)
     }
 
-    fun apply(bitmap: Bitmap, fx: Int): Bitmap {
+    fun apply(
+        bitmap: Bitmap,
+        fx: Int,
+        faceCount: Int = 0,
+        onFallback: (() -> Unit)? = null
+    ): Bitmap {
         val strength = fx.coerceIn(0, 16)
         val w = bitmap.width
         val h = bitmap.height
         if (strength <= 0 || w < 16 || h < 16) return bitmap
 
         val mask = obtainMask(bitmap)
+        if (mask == null && faceCount <= 0) {
+            // Never fake bokeh without a detected face: keep the original and warn discreetly.
+            onFallback?.invoke()
+            return bitmap
+        }
 
         // Blur the background at reduced resolution, then upscale (fast + creamy bokeh)
-        val scale = min(1f, 620f / max(w, h))
+        val scale = min(1f, 480f / max(w, h))
         val sw = (w * scale).roundToInt().coerceAtLeast(8)
         val sh = (h * scale).roundToInt().coerceAtLeast(8)
         val small = Bitmap.createScaledBitmap(bitmap, sw, sh, true)
@@ -150,49 +164,48 @@ object PortraitBlurProcessor {
     }
 
     private fun obtainMask(source: Bitmap): MaskData? {
-        synchronized(lock) {
-            if (cachedSourceRef?.get() === source) return cachedMask
-        }
-        var inputSmall: Bitmap? = null
-        val mask = try {
-            val maxDim = max(source.width, source.height)
-            val scale = min(1f, 640f / maxDim.coerceAtLeast(1))
-            val smallInput: Bitmap = if (scale < 1f) {
-                Bitmap.createScaledBitmap(
-                    source,
-                    (source.width * scale).roundToInt().coerceAtLeast(8),
-                    (source.height * scale).roundToInt().coerceAtLeast(8),
-                    true
-                )
-            } else {
-                source
+        val key = maskKey(source)
+        maskCache.get(key)?.let { return it.mask }
+        synchronized(inferenceLock) {
+            maskCache.get(key)?.let { return it.mask }
+            var inputSmall: Bitmap? = null
+            val mask = try {
+                val maxDim = max(source.width, source.height)
+                val scale = min(1f, 512f / maxDim.coerceAtLeast(1))
+                val smallInput: Bitmap = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(
+                        source,
+                        (source.width * scale).roundToInt().coerceAtLeast(8),
+                        (source.height * scale).roundToInt().coerceAtLeast(8),
+                        true
+                    )
+                } else {
+                    source
+                }
+                inputSmall = smallInput
+                val input = InputImage.fromBitmap(smallInput, 0)
+                val result = Tasks.await(segmenter.process(input), 4, TimeUnit.SECONDS)
+                val mw = result.width
+                val mh = result.height
+                val buffer = result.buffer
+                buffer.rewind()
+                val conf = FloatArray(mw * mh)
+                var maxConf = 0f
+                for (i in conf.indices) {
+                    val v = buffer.float
+                    conf[i] = v
+                    if (v > maxConf) maxConf = v
+                }
+                if (maxConf < 0.25f) null else MaskData(mw, mh, conf)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                val tmp = inputSmall
+                if (tmp != null && tmp !== source) tmp.recycle()
             }
-            inputSmall = smallInput
-            val input = InputImage.fromBitmap(smallInput, 0)
-            val result = Tasks.await(segmenter.process(input), 10, TimeUnit.SECONDS)
-            val mw = result.width
-            val mh = result.height
-            val buffer = result.buffer
-            buffer.rewind()
-            val conf = FloatArray(mw * mh)
-            var maxConf = 0f
-            for (i in conf.indices) {
-                val v = buffer.float
-                conf[i] = v
-                if (v > maxConf) maxConf = v
-            }
-            if (maxConf < 0.25f) null else MaskData(mw, mh, conf)
-        } catch (_: Throwable) {
-            null
-        } finally {
-            val tmp = inputSmall
-            if (tmp != null && tmp !== source) tmp.recycle()
+            maskCache.put(key, MaskEntry(mask))
+            return mask
         }
-        synchronized(lock) {
-            cachedSourceRef = WeakReference(source)
-            cachedMask = mask
-        }
-        return mask
     }
 
     /** Fast RGB box blur with 2 iterations for smooth, creamy background bokeh. */

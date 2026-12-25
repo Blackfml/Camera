@@ -190,6 +190,126 @@ object ProTipsLibrary {
             title = "O teste dos 2 segundos",
             summary = "Depois de editar, use o slider Antes/Depois. Se parecer artificial, volte cerca de 30% nos ajustes.",
             howTo = "As fotos mais elogiadas parecem ter sido tiradas exatamente naquela luz perfeita — sem cara de filtro pesado."
+        ),
+
+        ProTipItem(
+            id = "redmi_uw_06",
+            category = TipCategory.REDMI,
+            title = "Use o 0,6× só em espaços apertados",
+            summary = "A ultra-wide de 8 MP resolve grupos e arquitetura, mas tem menos detalhe e faixa dinâmica.",
+            howTo = "Fique em 1× para retratos e ative 0,6× quando precisar incluir mais gente ou prédio inteiro."
+        ),
+        ProTipItem(
+            id = "redmi_200mp",
+            category = TipCategory.REDMI,
+            title = "200 MP não é para foto noturna",
+            summary = "O modo full-res ganha detalhe em luz do dia, porém perde ruído e HDR.",
+            howTo = "Use 200 MP em paisagens com sol; à noite prefira 12 MP (ou 12,5 MP 4:3) com Modo Noite."
+        ),
+        ProTipItem(
+            id = "redmi_60fps",
+            category = TipCategory.REDMI,
+            title = "1080p60 para ação, 30fps para pouca luz",
+            summary = "60fps dobra a taxa de leitura e exige mais luz e aquecimento.",
+            howTo = "Grave crianças, animais e esportes em 60fps; ambientes escuros ficam melhores em 30fps."
+        ),
+        ProTipItem(
+            id = "redmi_thermal",
+            category = TipCategory.REDMI,
+            title = "Deixe o celular respirar em vídeos longos",
+            summary = "O Helio G99 reduz desempenho se ficar aquecido dentro de capa grossa.",
+            howTo = "Grave em 1080p30, tire a capa em sessões longas e feche apps em segundo plano."
+        ),
+        ProTipItem(
+            id = "light_golden_hour",
+            category = TipCategory.LIGHT,
+            title = "Golden Hour: 1h antes do pôr do sol",
+            summary = "A luz fica dourada, baixa e suave, com sombras longas.",
+            howTo = "Coloque o sol atrás ou ao lado do modelo e use o chip Golden Hour na tela da câmera."
+        ),
+        ProTipItem(
+            id = "light_blue_hour",
+            category = TipCategory.LIGHT,
+            title = "Blue Hour: 20 min após o pôr do sol",
+            summary = "O céu azul profundo combina com luzes amarelas da cidade.",
+            howTo = "Apoie o celular em um muro ou tripé e deixe o Modo Noite capturar 3 quadros."
+        ),
+        ProTipItem(
+            id = "light_window",
+            category = TipCategory.LIGHT,
+            title = "Janela lateral é o softbox natural",
+            summary = "A luz vem de lado e cria volume no rosto sem achatar os traços.",
+            howTo = "Posicione o modelo a 45° da janela e use um papel branco do outro lado para preencher."
+        ),
+        ProTipItem(
+            id = "light_backlight",
+            category = TipCategory.LIGHT,
+            title = "Contra-luz controlado sem HDR artificial",
+            summary = "Toque no rosto para expor a pele e deixe o fim de tarde estourar de propósito.",
+            howTo = "Ative HDR+ e reduza -0,3 EV no slider para manter o céu e o rosto equilibrados."
+        ),
+        ProTipItem(
+            id = "portrait_hand_pose",
+            category = TipCategory.PORTRAIT,
+            title = "Mãos precisam de ocupação",
+            summary = "Mãos soltas parecem desengonçadas; segure um objeto ou bolso.",
+            howTo = "Peça para tocar o cabelo, segurar a alça da bolsa ou apoiar no queixo levemente."
+        ),
+        ProTipItem(
+            id = "portrait_eye_level",
+            category = TipCategory.PORTRAIT,
+            title = "Câmera na altura dos olhos",
+            summary = "Fotos de cima com celular alto distorcem proporções e encurtam pernas.",
+            howTo = "Abaixe o celular até a linha dos olhos; para corpo inteiro, use 0,6× na traseira com nível ligado."
+        ),
+        ProTipItem(
+            id = "portrait_clean_bg",
+            category = TipCategory.PORTRAIT,
+            title = "Fundo limpo vale mais que blur forte",
+            summary = "Retrato artificial exagera bordas de cabelo e óculos.",
+            howTo = "Escolha fundo uniforme, ative Retrato em FX 6–10 e confira o cabelo no Antes/Depois."
+        ),
+        ProTipItem(
+            id = "comp_symmetry",
+            category = TipCategory.COMPOSITION,
+            title = "Simetria pede linha central perfeita",
+            summary = "Espelhos, escadas e corredores ficam poderosos quando o eixo está exato.",
+            howTo = "Ative a grade Simetria e alinhe o horizonte pelo nível antes de disparar."
+        ),
+        ProTipItem(
+            id = "comp_fill_frame",
+            category = TipCategory.COMPOSITION,
+            title = "Preencha o quadro com o assunto",
+            summary = "Aproxime-se antes de usar zoom digital.",
+            howTo = "Dê dois passos à frente; no máximo use 2× digital em boa luz para não perder textura."
+        ),
+        ProTipItem(
+            id = "comp_space_direction",
+            category = TipCategory.COMPOSITION,
+            title = "Dê espaço para o olhar",
+            summary = "Deixe ar na direção para onde o modelo olha ou caminha.",
+            howTo = "Coloque os olhos no terço oposto à direção do olhar, nunca colados na borda."
+        ),
+        ProTipItem(
+            id = "food_side_light",
+            category = TipCategory.FOOD,
+            title = "Luz lateral revela textura da comida",
+            summary = "Frente reta achata o brilho e o relevo dos alimentos.",
+            howTo = "Sente ao lado da janela e posicione o prato entre a luz e o celular."
+        ),
+        ProTipItem(
+            id = "edit_skin_natural",
+            category = TipCategory.EDITING,
+            title = "Pele natural acima de saturação",
+            summary = "Laranja demais entrega edição exagerada; vibrância protege o tom de pele.",
+            howTo = "Use o comando Pele mais natural e mantenha a saturação entre -5% e +5%."
+        ),
+        ProTipItem(
+            id = "edit_black_white",
+            category = TipCategory.EDITING,
+            title = "Preto e branco usa contraste e grão",
+            summary = "Sem cor, o olhar vai para textura, forma e luz.",
+            howTo = "Leve Saturação a -100%, suba Contraste +15%, adicione grão 15% e ajuste a curva de tons."
         )
     )
 }

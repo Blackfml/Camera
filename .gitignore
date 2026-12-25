@@ -11,3 +11,7 @@ captures/
 *.hprof
 *.keystore
 *.jks
+
+*.apk
+*.aab
+.PHONY

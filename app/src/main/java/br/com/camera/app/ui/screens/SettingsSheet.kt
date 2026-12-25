@@ -35,6 +35,14 @@ import br.com.camera.app.model.CaptureAspectRatio
 import br.com.camera.app.model.DeviceDiagnostics
 import br.com.camera.app.model.GridOverlayType
 import br.com.camera.app.ui.theme.CameraColors
+import br.com.camera.app.ui.CameraViewModel
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,9 +50,24 @@ fun SettingsSheet(
     settings: CameraSettings,
     diagnostics: DeviceDiagnostics,
     onUpdate: (CameraSettings, Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    viewModel: CameraViewModel? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val exportFav = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null && viewModel != null) scope.launch {
+            val json = viewModel.exportFavoritesBackup()
+            runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) } }
+        }
+    }
+    val importFav = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && viewModel != null) scope.launch {
+            val text = runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull() ?: return@launch
+            viewModel.importFavoritesBackup(text)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -236,6 +259,65 @@ fun SettingsSheet(
                 subtitle = "Feedback suave ao trocar modos e clicar",
                 checked = settings.hapticFeedback
             ) { onUpdate(settings.copy(hapticFeedback = it), false) }
+
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = CameraColors.GlassBorder)
+            Spacer(Modifier.height(10.dp))
+
+            Text(
+                text = "Vídeo",
+                color = CameraColors.Amber,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            SettingToggle(
+                title = "Sem áudio (Mudo)",
+                subtitle = "Grava vídeos silenciosos; microfone continua desligado",
+                checked = settings.videoMuted
+            ) { onUpdate(settings.copy(videoMuted = it), false) }
+
+            if (diagnostics.supportsHevc) {
+                SettingToggle(
+                    title = "Codec H.265 (HEVC)",
+                    subtitle = "Arquivos menores com boa qualidade quando o encoder suporta",
+                    checked = settings.videoHevc
+                ) { onUpdate(settings.copy(videoHevc = it), true) }
+            } else {
+                Text(
+                    text = "H.265/HEVC indisponível neste aparelho — usando H.264.",
+                    color = CameraColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = CameraColors.GlassBorder)
+            Spacer(Modifier.height(10.dp))
+            Text("Captura e usabilidade", color = CameraColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            SettingToggle("HDR+ multi-frame", "Combina quadros para recuperar luz e sombra", settings.hdrPlusEnabled) { onUpdate(settings.copy(hdrPlusEnabled = it), true) }
+            SettingToggle("Modo Noite multi-frame", "Fusão temporal para cenas escuras", settings.nightMultiFrameEnabled) { onUpdate(settings.copy(nightMultiFrameEnabled = it), true) }
+            SettingToggle("Preview AGSL", "Realce em GPU no visor (Android 13+)", settings.agslPreview) { onUpdate(settings.copy(agslPreview = it), false) }
+            if (diagnostics.supportsRawDng) {
+                SettingToggle("RAW / DNG", "Salva também o negativo RAW quando disponível", settings.rawDngEnabled) { onUpdate(settings.copy(rawDngEnabled = it), true) }
+            }
+            SettingToggle("Zebra de superexposição", "Listras nas áreas estouradas", settings.showZebraStripes) { onUpdate(settings.copy(showZebraStripes = it), false) }
+            SettingToggle("Foco peaking", "Destaca bordas em foco no visor", settings.showFocusPeaking) { onUpdate(settings.copy(showFocusPeaking = it), false) }
+            SettingToggle("Modo uma mão", "Aproxima os controles principais do polegar", settings.oneHandMode) { onUpdate(settings.copy(oneHandMode = it), false) }
+            SettingToggle("Captura mãos livres", "Dispara por palmas ou comando de voz", settings.handFreeCapture) { onUpdate(settings.copy(handFreeCapture = it), false) }
+            SettingToggle("Localização no EXIF (GPS)", "Marca onde a foto foi tirada", settings.saveLocationExif) { onUpdate(settings.copy(saveLocationExif = it), false) }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = CameraColors.GlassBorder)
+            Spacer(Modifier.height(10.dp))
+            Text("Backup de receitas favoritas", color = CameraColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { exportFav.launch("camera_favoritos.json") }, colors = ButtonDefaults.buttonColors(containerColor = CameraColors.SurfaceElevated), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                    Text("Exportar JSON", color = CameraColors.TextPrimary, fontSize = 12.sp)
+                }
+                Button(onClick = { importFav.launch(arrayOf("application/json", "text/plain", "*/*")) }, colors = ButtonDefaults.buttonColors(containerColor = CameraColors.Amber), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                    Text("Importar JSON", color = Color(0xFF1A1200), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
 
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(color = CameraColors.GlassBorder)

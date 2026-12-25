@@ -37,8 +37,8 @@ object SmartCoach {
             )
         }
 
-        // 2. Dirty lens / low contrast haze detection
-        if (analysis.scene == SceneType.HAZY_LENS) {
+        // 2. Dirty lens / low contrast haze detection (requires 5 consecutive frames)
+        if (analysis.scene == SceneType.HAZY_LENS && isDirtyLensConfirmed(5, analysis)) {
             return CoachingTip(
                 id = "clean_lens",
                 headline = "Lente pode estar com gordura",
@@ -165,6 +165,64 @@ object SmartCoach {
             detail = "Exposição, contraste e estabilidade estão ótimos. Confirme se o fundo está limpo e aperte o obturador suavemente.",
             severity = TipSeverity.GOOD
         )
+    }
+
+    /** Contextual hints for the video mode before recording starts. */
+    fun generateVideoTip(
+        analysis: LiveAnalysis,
+        currentZoom: Float,
+        videoFps: Int
+    ): CoachingTip {
+        if (analysis.scene == SceneType.LOW_LIGHT && videoFps >= 60) {
+            return CoachingTip(
+                id = "video_lowlight_60",
+                headline = "Pouca luz em 60fps",
+                detail = "Use 1080p a 30fps para captar mais luz e reduzir o ruído do sensor.",
+                severity = TipSeverity.ADJUST
+            )
+        }
+        if (analysis.scene == SceneType.LOW_LIGHT && currentZoom > 2f) {
+            return CoachingTip(
+                id = "video_night_zoom",
+                headline = "Evite zoom digital > 2× à noite",
+                detail = "A partir de 2× o zoom digital perde nitidez no escuro. Aproxime-se ou volte para 1×.",
+                severity = TipSeverity.ADJUST
+            )
+        }
+        if ((analysis.scene == SceneType.LOW_LIGHT || analysis.scene == SceneType.BACKLIGHT) && analysis.stdLuma > 40f) {
+            return CoachingTip(
+                id = "video_smooth_pan",
+                headline = "Movimentos bem suaves",
+                detail = "Grave panorâmicas lentas, com os cotovelos apoiados, para evitar trepidação e efeito gelatina.",
+                severity = TipSeverity.CREATIVE
+            )
+        }
+        return CoachingTip(
+            id = "video_ready",
+            headline = "Vídeo pronto para gravar",
+            detail = "Toque para iniciar. Use a barra de zoom suave e mantenha o foco no assunto.",
+            severity = TipSeverity.GOOD
+        )
+    }
+
+    private var hazyStreak = 0
+    private var lastHazeFrameMs = 0L
+
+    /** Only confirms a dirty lens after 5 consecutive low-contrast + low-edge frames. */
+    fun isDirtyLensConfirmed(required: Int = 5, analysis: LiveAnalysis, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (nowMs - lastHazeFrameMs > 1500L) hazyStreak = 0
+        lastHazeFrameMs = nowMs
+        val suspect = analysis.stdLuma < 26f && analysis.sharpnessMetric < 0.22f &&
+            analysis.meanLuma in 75f..210f && analysis.clippedHighlightsPct < 8f
+        hazyStreak = if (suspect) hazyStreak + 1 else 0
+        return hazyStreak >= required
+    }
+
+    /** Smooths Auto EV targets by alpha 0.28 with a small deadband to avoid flicker. */
+    fun smoothAutoEv(target: Float, current: Float, alpha: Float = 0.28f, deadband: Float = 0.06f): Float {
+        val delta = target - current
+        if (abs(delta) < deadband) return current
+        return current + delta * alpha
     }
 
     /**

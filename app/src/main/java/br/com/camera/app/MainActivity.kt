@@ -45,6 +45,7 @@ import androidx.core.content.ContextCompat
 import br.com.camera.app.ui.AppScreen
 import br.com.camera.app.ui.CameraViewModel
 import br.com.camera.app.ui.screens.CameraScreen
+import br.com.camera.app.ui.screens.GalleryScreen
 import br.com.camera.app.ui.screens.SettingsSheet
 import br.com.camera.app.ui.screens.StudioScreen
 import br.com.camera.app.ui.screens.TipsLibraryScreen
@@ -153,6 +154,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     when (state.screen) {
                         AppScreen.CAMERA -> CameraScreen(state = state, viewModel = viewModel)
+                        AppScreen.GALLERY -> GalleryScreen(viewModel = viewModel)
                         AppScreen.STUDIO -> StudioScreen(state = state, viewModel = viewModel)
                         AppScreen.TIPS_LIBRARY -> TipsLibraryScreen(viewModel = viewModel)
                     }
@@ -162,7 +164,8 @@ class MainActivity : ComponentActivity() {
                             settings = state.settings,
                             diagnostics = state.diagnostics,
                             onUpdate = viewModel::updateSettings,
-                            onDismiss = { viewModel.setSettingsSheetVisible(false) }
+                            onDismiss = { viewModel.setSettingsSheetVisible(false) },
+                            viewModel = viewModel
                         )
                     }
                 }
@@ -173,10 +176,15 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.startSensors()
+        if (intent?.action == "br.com.camera.app.OPEN_GALLERY") {
+            viewModel.openGallery()
+            intent = intent.apply { action = null }
+        }
     }
 
     override fun onPause() {
         super.onPause()
+        viewModel.onHostPause()
         viewModel.stopSensors()
     }
 

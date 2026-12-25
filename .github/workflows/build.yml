@@ -1,9 +1,10 @@
-name: Build APK
+name: Build, Test & Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -13,52 +14,44 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
-
-      - name: Grant gradle permission
-        run: chmod +x gradlew || true
-
+          cache: gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+      - name: Unit tests
+        run: gradle :app:testDebugUnitTest --no-daemon --console=plain
       - name: Build debug APK
-        run: |
-          if [ -f gradlew ]; then
-            ./gradlew :app:assembleDebug
-          else
-            echo "No gradle wrapper found. Building with system gradle."
-            gradle :app:assembleDebug
-          fi
-
+        run: gradle :app:assembleDebug --no-daemon --console=plain
       - name: Build release APK
-        run: |
-          if [ -f gradlew ]; then
-            ./gradlew :app:assembleRelease
-          else
-            gradle :app:assembleRelease
-          fi
-
-      - name: Collect APKs
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ secrets.RELEASE_KEYSTORE_PATH }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --no-daemon --console=plain
+      - name: Collect APKs and checksums
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/camera-debug.apk || true
-          cp app/build/outputs/apk/release/app-release-unsigned.apk dist/camera-release.apk || true
-          cp app/build/outputs/apk/release/app-release.apk dist/camera-release.apk || true
-          ls -la dist/
-
+          cp app/build/outputs/apk/debug/app-debug.apk dist/camera-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/camera-release.apk
+          cd dist && sha256sum *.apk > SHA256SUMS.txt && ls -lh
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: camera-apks
-          path: dist/*.apk
-
-      - name: Attach to Release
-        if: startsWith(github.ref, 'refs/tags/')
+          path: dist/*
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.apk
+          files: dist/*
           generate_release_notes: true

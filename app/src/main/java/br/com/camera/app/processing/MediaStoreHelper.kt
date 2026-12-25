@@ -63,20 +63,40 @@ object MediaStoreHelper {
         displayName: String,
         quality: Int = 98,
         exifSourcePath: String? = null,
+        exifSourceUri: Uri? = null,
         description: String = "camera"
     ): Uri? {
-        val tempFile = File(context.cacheDir, "export_$displayName")
+        val tempFile = File.createTempFile("export_", ".jpg", context.cacheDir)
+        var uriExifCopy: File? = null
         return try {
             FileOutputStream(tempFile).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(85, 100), out)
             }
-            if (exifSourcePath != null) {
-                ImageEnhancer.copyExif(exifSourcePath, tempFile.absolutePath, description)
+            val metadataSource = when {
+                !exifSourcePath.isNullOrBlank() && File(exifSourcePath).exists() -> exifSourcePath
+                exifSourceUri != null -> exportUriToTemp(context, exifSourceUri).also { uriExifCopy = it }?.absolutePath
+                else -> null
+            }
+            if (metadataSource != null) {
+                ImageEnhancer.copyExif(metadataSource, tempFile.absolutePath, description)
+            } else {
+                ImageEnhancer.writeDescription(tempFile.absolutePath, description)
             }
             saveJpegFileToGallery(context, tempFile, displayName)
         } finally {
             tempFile.delete()
+            uriExifCopy?.delete()
         }
+    }
+
+    private fun exportUriToTemp(context: Context, uri: Uri): File? {
+        return runCatching {
+            val tmp = File.createTempFile("exif_src_", ".jpg", context.cacheDir)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tmp).use { out -> input.copyTo(out) }
+            } ?: return null
+            tmp
+        }.getOrNull()
     }
 
     fun loadSampledBitmap(context: Context, uri: Uri, maxDim: Int = 1920): Bitmap? {
@@ -117,13 +137,35 @@ object MediaStoreHelper {
         context: Context,
         uri: Uri,
         bitmap: Bitmap,
-        quality: Int = 98
+        quality: Int = 98,
+        exifSourcePath: String? = null,
+        description: String? = null
     ): Boolean {
+        val tempFile = File.createTempFile("overwrite_", ".jpg", context.cacheDir)
+        var oldExifFile: File? = null
         return runCatching {
-            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+            FileOutputStream(tempFile).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(85, 100), out)
+            }
+            val hasExplicitSource = !exifSourcePath.isNullOrBlank() && File(exifSourcePath).exists()
+            val metadataSource = when {
+                hasExplicitSource -> exifSourcePath!!
+                // Preserve metadata already stored in the gallery item before overwriting it.
+                else -> exportUriToTemp(context, uri).also { oldExifFile = it }?.absolutePath
+            }
+            val desc = description ?: "camera"
+            if (metadataSource != null) {
+                ImageEnhancer.copyExif(metadataSource, tempFile.absolutePath, desc)
+            } else {
+                ImageEnhancer.writeDescription(tempFile.absolutePath, desc)
+            }
+            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                FileInputStream(tempFile).use { input -> input.copyTo(out) }
             } != null
-        }.getOrDefault(false)
+        }.getOrDefault(false).also {
+            tempFile.delete()
+            oldExifFile?.delete()
+        }
     }
 
     fun loadSampledBitmapFromFile(path: String, maxDim: Int = 1920): Bitmap? {
