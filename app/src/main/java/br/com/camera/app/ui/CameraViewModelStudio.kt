@@ -193,7 +193,7 @@ import kotlin.math.roundToInt
             val analysis = ImageEnhancer.analyzeBitmap(rawPreview)
             val evaluation = PhotoEvaluator.evaluate(rawPreview, analysis)
             val variations = ImageEnhancer.buildAutoVariations(analysis, recipeUsed.portraitFx)
-            val faceCount = _state.value.analysis.faceCount
+            val faceCount = _liveAnalysis.value.faceCount
             val variationThumbs = buildVariationThumbs(rawPreview, variations, faceCount)
             val edited = ImageEnhancer.applyRecipe(rawPreview, recipeUsed, faceCount = faceCount)
             withContext(Dispatchers.Main) {

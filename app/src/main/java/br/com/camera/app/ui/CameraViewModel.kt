@@ -150,7 +150,6 @@ data class CameraUiState(
     val isoRange: IntRange = 100..3200,
     val shutterRangeNs: LongRange = 1_000_000L..250_000_000L,
     val supportsManualSensor: Boolean = false,
-    val analysis: LiveAnalysis = LiveAnalysis(),
     val autoAiPreviewRecipe: EnhancementRecipe = PhotoPreset.AUTO_AI.baseRecipe,
     val level: LevelState = LevelState(),
     val currentTip: CoachingTip = CoachingTip(
@@ -236,7 +235,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal var lastOriginalForUri: Uri? = null
     internal var lastCaptureRecipe: EnhancementRecipe? = null
     internal var lastCapturePreset: PhotoPreset? = null
-    internal data class PendingCapture(val file: File, val snapshot: CameraUiState, val extraFiles: List<File> = emptyList())
+    internal data class PendingCapture(
+        val file: File,
+        val snapshot: CameraUiState,
+        val extraFiles: List<File> = emptyList(),
+        val liveAnalysis: LiveAnalysis = LiveAnalysis()
+    )
     internal val captureQueue = Channel<PendingCapture>(Channel.UNLIMITED)
     internal val maxPendingCaptures = 12
 
@@ -262,7 +266,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // Sequential background processor: camera stays free for rapid-fire shots
         viewModelScope.launch(Dispatchers.IO) {
             for (job in captureQueue) {
-                processCapturedFile(job.file, job.snapshot, job.extraFiles)
+                processCapturedFile(job.file, job.snapshot, job.extraFiles, job.liveAnalysis)
             }
         }
         viewModelScope.launch {
@@ -284,93 +288,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         detectExternalMic()
     }
 
-    fun startSensors() {
-        levelSensor.start()
-        ensureOrientationListener()?.enable()
-        updateHandsFree()
-    }
 
-    fun stopSensors() {
-        levelSensor.stop()
-        orientationListener?.disable()
-        clapDetector?.stop()
-    }
 
-    private fun ensureOrientationListener(): android.view.OrientationEventListener? {
-        if (orientationListener != null) return orientationListener
-        val ctx = getApplication<Application>()
-        orientationListener = object : android.view.OrientationEventListener(ctx) {
-            override fun onOrientationChanged(orientation: Int) {
-                if (orientation == ORIENTATION_UNKNOWN) return
-                val deg = ((orientation + 45) / 90 * 90) % 360
-                if (deg == _state.value.deviceOrientationDegrees) return
-                val surfaceRotation = when (deg) {
-                    90 -> android.view.Surface.ROTATION_270
-                    180 -> android.view.Surface.ROTATION_180
-                    270 -> android.view.Surface.ROTATION_90
-                    else -> android.view.Surface.ROTATION_0
-                }
-                _state.update { it.copy(deviceOrientationDegrees = deg) }
-                cameraController.setTargetRotation(surfaceRotation)
-            }
-        }
-        return orientationListener
-    }
 
-    private fun updateHandsFree() {
-        val st = _state.value
-        val onCamera = st.screen == AppScreen.CAMERA
-        val voiceActive = onCamera && st.settings.voiceCommands && !st.isRecording
-        if (voiceActive) {
-            if (voiceListener == null) voiceListener = VoiceCommandListener(getApplication()) { cmd ->
-                val cur = _state.value
-                if (cur.screen != AppScreen.CAMERA || !cur.isCameraReady || cur.isRecording || cur.isCapturing) return@VoiceCommandListener
-                when (cmd) {
-                    "photo" -> if (cur.mode == CameraMode.VIDEO) showToast("Diga \"vídeo\" para gravar") else onShutterClicked()
-                    "flip" -> switchLens()
-                    "video" -> {
-                        if (cur.mode != CameraMode.VIDEO) setMode(CameraMode.VIDEO)
-                        showToast("Modo vídeo ativado — diga \"parar\" para encerrar")
-                    }
-                    "stop" -> if (cur.isTimelapseActive) stopTimelapseRecording()
-                }
-            }
-            voiceListener?.start()
-            clapDetector?.stop()
-        } else {
-            voiceListener?.stop()
-            val clapActive = onCamera && st.settings.handFreeCapture && !st.settings.voiceCommands
-            if (clapActive) {
-                if (clapDetector == null) clapDetector = HandsFreeClapDetector(getApplication(), viewModelScope) {
-                    val s = _state.value
-                    if (s.screen == AppScreen.CAMERA && s.isCameraReady && !s.isRecording && !s.isCapturing && s.countdownRemaining == 0) {
-                        onShutterClicked()
-                    }
-                }
-                clapDetector?.start()
-            } else clapDetector?.stop()
-        }
-    }
 
-    fun cycleLongExposure() {
-        val cur = _state.value
-        if (cur.isRecording) { showToast("Pare a gravação primeiro"); return }
-        val modes = LongExposureMode.entries
-        val next = modes[(modes.indexOf(cur.longExposureMode) + 1) % modes.size]
-        if (next == LongExposureMode.OFF) {
-            _state.update { it.copy(longExposureMode = next) }
-            if (cur.mode == CameraMode.MANUAL) resetManualSettings()
-            showToast("Longa exposição desligada")
-            return
-        }
-        if (cur.mode != CameraMode.MANUAL) setMode(CameraMode.MANUAL)
-        val shutterNs = (next.durationSec * 1_000_000_000L).coerceIn(cur.shutterRangeNs.first, cur.shutterRangeNs.last)
-        val supportedFull = shutterNs >= next.durationSec * 1_000_000_000L
-        val manual = _state.value.manual.copy(iso = cur.isoRange.first, shutterSpeedNs = shutterNs)
-        _state.update { it.copy(longExposureMode = next, manual = manual) }
-        cameraController.applyManualSettings(manual, true)
-        showToast(if (supportedFull) "Longa exposição: ${next.label} — use tripé" else "Sensor limita a ${shutterNs / 1_000_000} ms; use tripé")
-    }
 
     fun initAndBind(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
         activeLifecycleOwner = lifecycleOwner
@@ -379,6 +300,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val diag = runCatching { cameraController.initialize() }.getOrElse { DeviceDiagnostics() }
                 .copy(supportsHevc = cameraController.isHevcEncoderAvailable())
+            // Fallback: if Camera2's camera list hid the auxiliary lens, register the one
+            // already identified by DeviceInspector so the 0.6x pill can still appear.
+            val diagWide = diag.availableLenses
+                .filter { !it.isFront && it.label == "Ultra-Wide" && it.focalLengthMm > 0f }
+                .minByOrNull { it.focalLengthMm }
+            if (diagWide != null) cameraController.registerUltraWideLens(CameraSelector.LENS_FACING_BACK, diagWide.id)
             _state.update { it.copy(diagnostics = diag) }
             rebindCamera()
         }
@@ -470,6 +397,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _state.update { it.copy(currentZoom = 1f, usingUltraWide = false) }
                     showToast("Ultra-wide indisponível; voltando para 1×")
                     rebindCamera()
+                } else if (st.mode == CameraMode.VIDEO && st.videoFps >= 60) {
+                    _state.update { it.copy(videoFps = 30) }
+                    showToast("60fps indisponível neste modo; usando 30fps")
+                    rebindCamera()
                 } else if (bindRetryCount < 3) {
                     val attempt = bindRetryCount++
                     _state.update { it.copy(isCameraReady = false) }
@@ -487,6 +418,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun handleLiveAnalysis(analysis: LiveAnalysis) {
+        val previous = _liveAnalysis.value
         _liveAnalysis.value = analysis
         val cur = _state.value
         val now = System.currentTimeMillis()
@@ -529,7 +461,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Update coaching tip gently (~every 900ms) so text never flickers nervously
-        val newTip = if (now - lastTipUpdateMs >= 900L || analysis.scene != cur.analysis.scene) {
+        val newTip = if (now - lastTipUpdateMs >= 900L || analysis.scene != previous.scene) {
             lastTipUpdateMs = now
             if (cur.mode == CameraMode.VIDEO && !cur.isRecording) {
                 SmartCoach.generateVideoTip(analysis, cur.currentZoom, cur.videoFps)
@@ -590,12 +522,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             cur.autoAiPreviewRecipe
         }
 
-        val pushAnalysis = now - lastStateAnalysisMs >= 250L || analysis.scene != cur.analysis.scene
+        val pushAnalysis = now - lastStateAnalysisMs >= 250L || analysis.scene != previous.scene
         if (pushAnalysis) lastStateAnalysisMs = now
-        if (pushAnalysis || newTip != cur.currentTip || autoPreview != cur.autoAiPreviewRecipe) {
+        if (newTip != cur.currentTip || autoPreview != cur.autoAiPreviewRecipe) {
             _state.update {
                 it.copy(
-                    analysis = if (pushAnalysis) analysis else it.analysis,
                     currentTip = newTip,
                     autoAiPreviewRecipe = autoPreview
                 )
@@ -603,33 +534,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun ensureTts() {
-        if (tts != null) return
-        tts = TextToSpeech(getApplication()) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                runCatching {
-                    val brVoice = tts?.voices?.firstOrNull { v ->
-                        v.locale.language == "pt" && (v.locale.country == "BR" || v.locale.country == "")
-                    }
-                    if (brVoice != null) {
-                        @Suppress("DEPRECATION")
-                        tts?.voice = brVoice
-                    } else {
-                        @Suppress("DEPRECATION")
-                        tts?.setLanguage(java.util.Locale("pt", "BR"))
-                    }
-                }
-            }
-        }
-    }
 
-    private fun speak(text: String) {
-        runCatching {
-            ensureTts()
-            val t = tts ?: return
-            t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "coach_${System.currentTimeMillis()}")
-        }
-    }
 
     fun setMode(mode: CameraMode) {
         val cur = _state.value
@@ -907,105 +812,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun openTipsLibrary() {
-        if (_state.value.isRecording) {
-            showToast("Pare a gravação antes de abrir as dicas")
-            return
-        }
-        _state.update { it.copy(screen = AppScreen.TIPS_LIBRARY, showCoachExpanded = false) }
-    }
 
-    fun openCameraScreen() {
-        _state.update { it.copy(screen = AppScreen.CAMERA) }
-        updateHandsFree()
-    }
 
-    suspend fun exportFavoritesBackup(): String = settingsStore.exportFavoritesJson()
-    suspend fun importFavoritesBackup(json: String): Int = settingsStore.importFavoritesJson(json)
 
-    fun openGallery() {
-        if (_state.value.isRecording) {
-            showToast("Pare a gravação antes de abrir a galeria")
-            return
-        }
-        _state.update { it.copy(screen = AppScreen.GALLERY, showCoachExpanded = false) }
-    }
 
     // === FAVORITE RECIPES ===
-    fun saveCurrentRecipeAsFavorite() {
-        val r = _state.value.studioRecipe
-        if (r == EnhancementRecipe()) {
-            showToast("Ajuste algo primeiro para salvar uma receita")
-            return
-        }
-        viewModelScope.launch {
-            val name = "Receita ${System.currentTimeMillis().toString().takeLast(4)}"
-            settingsStore.saveFavoriteRecipe(name, r)
-            loadFavoriteRecipes()
-            showToast("Receita salva: $name ✨")
-        }
-    }
 
-    fun applyFavoriteRecipe(name: String, recipe: EnhancementRecipe) {
-        _state.update { it.copy(studioRecipe = recipe, studioPreset = null, studioSavedFeedback = null) }
-        renderStudioPreview(recipe)
-        showToast("Aplicado: $name")
-        hapticTick()
-    }
 
-    fun deleteFavoriteRecipe(name: String) {
-        viewModelScope.launch {
-            settingsStore.deleteFavoriteRecipe(name)
-            loadFavoriteRecipes()
-            showToast("Receita removida")
-        }
-    }
 
     internal val favoriteRecipesFlow = MutableStateFlow<List<Pair<String, EnhancementRecipe>>>(emptyList())
     val favoriteRecipes: StateFlow<List<Pair<String, EnhancementRecipe>>> = favoriteRecipesFlow.asStateFlow()
 
-    private fun loadFavoriteRecipes() {
-        viewModelScope.launch {
-            favoriteRecipesFlow.value = settingsStore.loadFavoriteRecipes()
-        }
-    }
 
-    fun refreshFavoriteRecipes() = loadFavoriteRecipes()
 
     // === AUTO-LEVEL (straighten horizon) ===
-    fun consumeToast() {
-        _state.update { it.copy(toastMessage = null) }
-    }
 
-    internal fun showToast(msg: String) {
-        _state.update { it.copy(toastMessage = msg) }
-    }
 
-    internal fun hapticTick() {
-        if (!_state.value.settings.hapticFeedback) return
-        vibrate(14L, 90)
-    }
 
-    internal fun hapticClick() {
-        if (!_state.value.settings.hapticFeedback) return
-        vibrate(28L, 180)
-    }
 
-    internal fun vibrate(durationMs: Long, amplitude: Int) {
-        runCatching {
-            val ctx = getApplication<Application>()
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = ctx.getSystemService(VibratorManager::class.java)
-                vm?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                ctx.getSystemService(Application.VIBRATOR_SERVICE) as? Vibrator
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator?.vibrate(VibrationEffect.createOneShot(durationMs, amplitude))
-            }
-        }
-    }
 
     fun onHostPause() {
         clapDetector?.stop()

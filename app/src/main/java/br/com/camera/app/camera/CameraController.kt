@@ -11,6 +11,8 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.media.CamcorderProfile
+import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
@@ -116,6 +118,12 @@ class CameraController(
 
     fun hasUltraWideLens(lensFacing: Int): Boolean = ultraWideCameraIds.containsKey(lensFacing)
 
+    fun registerUltraWideLens(lensFacing: Int, cameraId: String) {
+        if (cameraId.isNotBlank() && !ultraWideCameraIds.containsKey(lensFacing)) {
+            ultraWideCameraIds[lensFacing] = cameraId
+        }
+    }
+
     private fun scanUltraWideLenses() {
         ultraWideCameraIds.clear()
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
@@ -130,14 +138,17 @@ class CameraController(
             val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: return
             val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
             if (caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT)) return
+            // Ignore low-quality IR/aux sensors that cannot take regular stills.
             val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-                ?.filter { it > 0f }?.minOrNull()
-            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            if (focal != null && map != null) {
-                val maxArea = map.getOutputSizes(ImageFormat.JPEG)
-                    ?.maxOfOrNull { it.width.toLong() * it.height.toLong() } ?: 0L
-                if (maxArea > 0L) byFacing.getOrPut(facing) { mutableListOf() }.add(CamInfo(id, focal, maxArea))
+                ?.filter { it > 0f }?.minOrNull() ?: return
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
+            val areas = buildList {
+                runCatching { map.getOutputSizes(ImageFormat.JPEG) }.getOrNull()?.forEach { add(it.width.toLong() * it.height.toLong()) }
+                runCatching { map.getOutputSizes(ImageFormat.PRIVATE) }.getOrNull()?.forEach { add(it.width.toLong() * it.height.toLong()) }
+                runCatching { map.getOutputSizes(android.graphics.SurfaceTexture::class.java) }.getOrNull()?.forEach { add(it.width.toLong() * it.height.toLong()) }
             }
+            val maxArea = areas.maxOrNull() ?: 0L
+            if (maxArea > 0L) byFacing.getOrPut(facing) { mutableListOf() }.add(CamInfo(id, focal, maxArea))
             // Some OEMs hide physical camera IDs from cameraIdList; their IDs are still
             // listed on the logical camera and can be opened for ultra-wide framing.
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
@@ -148,18 +159,25 @@ class CameraController(
         }
 
         ids.forEach { runCatching { inspect(it) } }
+        // HyperOS/MIUI sometimes hides auxiliary IDs from both lists; probe the usual slots.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            ((1..10) + (20..29)).map { it.toString() }.forEach { candidate ->
+                if (candidate !in visited) runCatching { inspect(candidate) }
+            }
+        }
+
+        fun pickWide(cams: List<CamInfo>, main: CamInfo, minArea: Long, maxFocalRatio: Float): CamInfo? =
+            cams.filter {
+                it.id != main.id && it.focal > 0f && it.focal <= main.focal * maxFocalRatio && it.maxJpegArea >= minArea
+            }.minByOrNull { it.focal }
+
         for ((facing, cams) in byFacing) {
             if (cams.size < 2) continue
             val main = cams.maxByOrNull { it.maxJpegArea } ?: continue
-            // Wide-angle candidates: much shorter focal length, real photo resolution (>= 4 MP;
-            // excludes 2 MP macro/depth auxiliaries) and not the main sensor itself.
-            val wide = cams
-                .filter {
-                    it.id != main.id &&
-                        it.focal <= main.focal * 0.78f &&
-                        it.maxJpegArea >= 4_000_000L
-                }
-                .minByOrNull { it.focal }
+            // Prefer a true 8MP+ ultra-wide (>= 3MP stills, <= 0.80x focal). Relax the
+            // requirements slightly if the HAL reports the auxiliary at lower resolution.
+            val wide = pickWide(cams, main, 3_000_000L, 0.82f)
+                ?: pickWide(cams, main, 1_500_000L, 0.68f)
             if (wide != null) ultraWideCameraIds[facing] = wide.id
         }
     }
@@ -749,44 +767,95 @@ class CameraController(
         applyTorchState()
     }
 
-    private fun cameraCharacteristicsForFacing(lensFacing: Int): CameraCharacteristics? {
-        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
-        val info = cameraProvider?.availableCameraInfos?.firstOrNull { it.lensFacing == lensFacing }
-        val id = info?.let { runCatching { Camera2CameraInfo.from(it).cameraId }.getOrNull() }
-        if (id == null) return null
-        return runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+    private fun cameraIdsForFacing(lensFacing: Int): List<String> {
+        val ids = linkedSetOf<String>()
+        cameraProvider?.availableCameraInfos.orEmpty()
+            .filter { it.lensFacing == lensFacing }
+            .forEach { info ->
+                runCatching { Camera2CameraInfo.from(info).cameraId }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+            }
+        return ids.toList()
+    }
+
+    private fun cameraCharacteristicsForFacing(lensFacing: Int): List<CameraCharacteristics> {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return emptyList()
+        return cameraIdsForFacing(lensFacing).mapNotNull { id ->
+            runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+        }
     }
 
     private fun fpsRanges(lensFacing: Int): List<Range<Int>> = runCatching {
-        cameraCharacteristicsForFacing(lensFacing)
-            ?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-            ?.toList()
+        cameraCharacteristicsForFacing(lensFacing).flatMap { chars ->
+            chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()
+        }.distinct()
     }.getOrNull().orEmpty()
+
+    private fun isEncoder1080p60Available(): Boolean = runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            if (!info.isEncoder) return@any false
+            info.supportedTypes.any { type ->
+                if (!type.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) &&
+                    !type.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, true)) return@any false
+                runCatching {
+                    info.getCapabilitiesForType(type).videoCapabilities
+                        ?.areSizeAndRateSupported(1920, 1080, 60.0) == true
+                }.getOrDefault(false)
+            }
+        }
+    }.getOrDefault(false)
+
+    private fun camcorderSupports1080p60(lensFacing: Int): Boolean {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
+        val ids = linkedSetOf<String>()
+        ids.addAll(cameraIdsForFacing(lensFacing))
+        if (lensFacing == CameraSelector.LENS_FACING_BACK) ids.add("0")
+        if (lensFacing == CameraSelector.LENS_FACING_FRONT) ids.add("1")
+        val qualities = listOf(
+            CamcorderProfile.QUALITY_HIGH_SPEED_1080P,
+            CamcorderProfile.QUALITY_1080P
+        )
+        return ids.mapNotNull { it.toIntOrNull() }.distinct().any { id ->
+            qualities.any { q ->
+                runCatching {
+                    CamcorderProfile.hasProfile(id, q) &&
+                        CamcorderProfile.get(id, q).videoFrameRate >= 59
+                }.getOrDefault(false)
+            }
+        }
+    }
 
     fun getSupportedVideoFps(lensFacing: Int): List<Int> {
         val ranges = fpsRanges(lensFacing)
-        if (ranges.isEmpty()) return listOf(30)
         val list = mutableListOf<Int>()
         if (ranges.any { it.lower <= 24 && it.upper >= 24 }) list.add(24)
         if (ranges.any { it.lower <= 30 && it.upper >= 30 }) list.add(30)
-        if (ranges.any { it.lower <= 60 && it.upper >= 60 }) list.add(60)
+        if (ranges.any { it.contains(60) }) list.add(60)
+        val model = "${Build.MANUFACTURER} ${Build.MODEL} ${Build.DEVICE}".uppercase()
+        val knownRedmi60 = lensFacing == CameraSelector.LENS_FACING_BACK &&
+            (model.contains("23117RA68") || model.contains("NOTE 13 PRO") || model.contains("EMERALD"))
+        val fallback60 = isEncoder1080p60Available() &&
+            (camcorderSupports1080p60(lensFacing) || knownRedmi60) &&
+            getSupportedVideoQualities(lensFacing).contains(VideoQuality.FHD)
+        if (fallback60 && !list.contains(60)) list.add(60)
         if (list.isEmpty()) list.add(30)
-        return list
+        return list.sorted()
     }
 
     private fun resolveFpsRange(lensFacing: Int, fps: Int): Range<Int>? {
         val ranges = fpsRanges(lensFacing)
-        if (ranges.isEmpty()) return null
-        // Exact fixed range (e.g. [60,60]) is ideal; otherwise use the narrowest range
-        // containing the requested FPS, preferring one whose upper bound matches it.
+        if (ranges.isEmpty()) return if (fps >= 60) Range(fps, fps) else null
         val candidates = ranges.filter { it.lower <= fps && it.upper >= fps }
-        return candidates.minWithOrNull(
-            compareBy<Range<Int>> { if (it.lower == fps && it.upper == fps) 0 else 1 }
-                .thenBy { abs(it.upper - fps) * 10 + (it.upper - it.lower) }
-        ) ?: ranges.filter { it.upper >= fps }.minByOrNull { it.upper - fps }
+        if (candidates.isNotEmpty()) {
+            return candidates.minWithOrNull(
+                compareBy<Range<Int>> { if (it.lower == fps && it.upper == fps) 0 else 1 }
+                    .thenBy { abs(it.upper - fps) * 10 + (it.upper - it.lower) }
+            )
+        }
+        if (fps >= 60) return Range(fps, fps)
+        return ranges.filter { it.upper >= fps }.minByOrNull { it.upper - fps }
             ?: ranges.maxByOrNull { it.upper }
     }
-
     fun isHevcEncoderAvailable(): Boolean = runCatching {
         MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
             info.isEncoder && info.supportedTypes.any {
@@ -797,11 +866,13 @@ class CameraController(
 
     fun getSupportedVideoQualities(lensFacing: Int): List<VideoQuality> {
         val provider = cameraProvider ?: return listOf(VideoQuality.FHD)
-        val info = provider.availableCameraInfos.firstOrNull { it.lensFacing == lensFacing }
-            ?: return listOf(VideoQuality.FHD)
-        val supported = runCatching {
-            Recorder.getVideoCapabilities(info).getSupportedQualities(DynamicRange.SDR)
-        }.getOrNull().orEmpty()
+        val infos = provider.availableCameraInfos.filter { it.lensFacing == lensFacing }
+        if (infos.isEmpty()) return listOf(VideoQuality.FHD)
+        val supported = infos.flatMap { info ->
+            runCatching {
+                Recorder.getVideoCapabilities(info).getSupportedQualities(DynamicRange.SDR).toList()
+            }.getOrNull().orEmpty()
+        }.toSet()
         val list = VideoQuality.entries.filter { vq ->
             when (vq) {
                 VideoQuality.UHD -> supported.contains(Quality.UHD)

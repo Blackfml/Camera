@@ -307,7 +307,18 @@ import kotlin.math.roundToInt
         val intervalMs = st.timelapseInterval.seconds * 1000L
         timelapseJob = viewModelScope.launch(Dispatchers.IO) {
             var idx = 0
+            var pausedTotalMs = 0L
+            var pauseStartedAt = 0L
             while (isActive && timelapseActive) {
+                if (_state.value.isRecordingPaused) {
+                    if (pauseStartedAt == 0L) pauseStartedAt = System.currentTimeMillis()
+                    delay(120L)
+                    continue
+                }
+                if (pauseStartedAt != 0L) {
+                    pausedTotalMs += System.currentTimeMillis() - pauseStartedAt
+                    pauseStartedAt = 0L
+                }
                 val raw = File(dir, "raw_${idx}_${System.currentTimeMillis()}.jpg")
                 val got = kotlinx.coroutines.CompletableDeferred<Boolean>()
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -331,24 +342,24 @@ import kotlin.math.roundToInt
                     }
                     raw.delete()
                     idx++
-                    val elapsed = System.currentTimeMillis() - start
+                    val elapsed = (System.currentTimeMillis() - start - pausedTotalMs).coerceAtLeast(0L)
                     _state.update { it.copy(recordingDurationMs = elapsed) }
                 }
-                val spent = System.currentTimeMillis() - (start + idx * intervalMs)
+                val spent = System.currentTimeMillis() - (start + idx * intervalMs + pausedTotalMs)
                 if (spent < intervalMs) delay(intervalMs - spent)
             }
         }
         showToast("Timelapse iniciado (${st.timelapseInterval.label}) — toque para parar")
+        updateHandsFree()
         hapticTick()
     }
 
     internal fun CameraViewModel.stopTimelapseRecording() {
         if (!timelapseActive) return
-        voiceListener?.stop()
-        clapDetector?.stop()
         timelapseActive = false
         timelapseJob?.cancel(); timelapseJob = null
         _state.update { it.copy(isRecording = false, isTimelapseActive = false, isRecordingPaused = false) }
+        updateHandsFree()
         val dir = timelapseFramesDir
         val ctx = getApplication<Application>()
         if (dir == null) return
@@ -555,6 +566,13 @@ import kotlin.math.roundToInt
     internal fun CameraViewModel.toggleVideoPause() {
         val cur = _state.value
         if (!cur.isRecording || cur.mode != CameraMode.VIDEO) return
+        if (cur.isTimelapseActive) {
+            val paused = !cur.isRecordingPaused
+            _state.update { it.copy(isRecordingPaused = paused) }
+            showToast(if (paused) "Timelapse pausado" else "Timelapse retomado")
+            hapticTick()
+            return
+        }
         if (cur.isRecordingPaused) {
             cameraController.resumeRecording()
         } else {

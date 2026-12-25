@@ -26,6 +26,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +62,7 @@ fun SettingsSheet(
     viewModel: CameraViewModel? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val camState = viewModel?.state?.collectAsState()?.value
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val exportFav = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -328,6 +330,39 @@ fun SettingsSheet(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
+            if (camState != null) {
+                Spacer(Modifier.height(8.dp))
+                Text("Taxa de quadros", color = CameraColors.TextSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    val fpsList = camState.supportedVideoFps.ifEmpty { listOf(30) }
+                    fpsList.forEach { fps ->
+                        val selected = camState.videoFps == fps
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) CameraColors.AmberSoft else CameraColors.SurfaceElevated)
+                                .border(
+                                    0.7.dp,
+                                    if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+                                    RoundedCornerShape(9.dp)
+                                )
+                                .clickable { viewModel.setVideoFps(fps) }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${fps} fps",
+                                color = if (selected) CameraColors.Amber else CameraColors.TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
             SettingToggle(
                 title = "Sem áudio (Mudo)",
                 subtitle = "Grava vídeos silenciosos; microfone continua desligado",

@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.6.2 (versionCode 10)
+
+### Correções
+- Zoom 0.6× traseiro: detecção de câmera ultra-wide ampliada (IDs físicos, IDs ocultos 1–10/20–29, resolução mínima flexível e fallback pelo DeviceInspector), exibindo o seletor 0.6× na traseira como já ocorria na frontal.
+- Selfie frontal: removido o limite de 4200 px que reduzia fotos de 16 MP (4608×3456) para ~4 MP; processamento agora preserva até 4800 px no maior lado.
+- 1080p@60fps: detecção de FPS unificada entre todas as câmeras do sensor, com fallback por `CamcorderProfile`, encoder e modelo; taxa de quadros forçada via `CONTROL_AE_TARGET_FPS_RANGE` e `VideoCapture.setTargetFrameRate`, com retorno seguro para 30fps se o HAL recusar.
+- Configurações → Vídeo agora exibe chips explícitos de FPS (30/60) além do botão no visor.
+
+### Melhorias
+- Timelapse com pausa/retomada e duração correta descontando o tempo pausado; comandos de voz permanecem ativos durante timelapse.
+- `CameraViewModel` dividido também em `CameraViewModelSystem.kt` (sensores, mãos livres, TTS) e `CameraViewModelActions.kt` (navegação, favoritos, toasts, háptica), e `analysis` removido de `CameraUiState` (fluxo exclusivo `liveAnalysis`).
+- Comandos de voz mais seguros: não trocam lente durante gravação e orientam o usuário em vez de ignorar comandos.
+
 ## v1.6.1 (versionCode 9)
 
 ### Arquitetura e desempenho

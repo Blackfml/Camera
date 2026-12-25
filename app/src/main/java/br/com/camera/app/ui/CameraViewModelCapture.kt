@@ -100,7 +100,12 @@ import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.roundToInt
 
-    internal fun CameraViewModel.enqueueCapturedFile(savedFile: File, snapshot: CameraUiState, extraFiles: List<File> = emptyList()) {
+    internal fun CameraViewModel.enqueueCapturedFile(
+        savedFile: File,
+        snapshot: CameraUiState,
+        extraFiles: List<File> = emptyList(),
+        liveAnalysis: LiveAnalysis = _liveAnalysis.value
+    ) {
         val cur = _state.value
         if (cur.pendingCaptures >= maxPendingCaptures) {
             savedFile.delete(); extraFiles.forEach { it.delete() }
@@ -108,7 +113,7 @@ import kotlin.math.roundToInt
             showToast("Aguarde as fotos da fila serem otimizadas")
             return
         }
-        val sent = captureQueue.trySend(CameraViewModel.PendingCapture(savedFile, snapshot, extraFiles))
+        val sent = captureQueue.trySend(CameraViewModel.PendingCapture(savedFile, snapshot, extraFiles, liveAnalysis))
         if (sent.isFailure) {
             savedFile.delete(); extraFiles.forEach { it.delete() }
             _state.update { it.copy(isCapturing = false) }
@@ -134,6 +139,7 @@ import kotlin.math.roundToInt
     internal fun CameraViewModel.executeCapture() {
         val ctx = getApplication<Application>()
         val st = _state.value
+        val liveAnalysisAtShutter = _liveAnalysis.value
         val tempFile = File(ctx.cacheDir, "raw_capture_${System.currentTimeMillis()}.jpg")
 
         _state.update {
@@ -154,8 +160,8 @@ import kotlin.math.roundToInt
         }
 
         val wantNight = st.settings.nightMultiFrameEnabled &&
-            (st.selectedPreset == PhotoPreset.CLEAN_NIGHT || st.analysis.scene == SceneType.LOW_LIGHT)
-        val wantHdr = st.settings.hdrPlusEnabled && st.analysis.scene == SceneType.BACKLIGHT
+            (st.selectedPreset == PhotoPreset.CLEAN_NIGHT || liveAnalysisAtShutter.scene == SceneType.LOW_LIGHT)
+        val wantHdr = st.settings.hdrPlusEnabled && liveAnalysisAtShutter.scene == SceneType.BACKLIGHT
         val rawRequested = st.settings.rawDngEnabled && st.diagnostics.supportsRawDng && st.mode != CameraMode.VIDEO
         val extraCount = if ((wantNight || wantHdr) && !st.settings.saveOriginalToo && !rawRequested) 2 else 0
         if (rawRequested) {
@@ -175,7 +181,7 @@ import kotlin.math.roundToInt
                             if (savedRaw != null) withContext(Dispatchers.Main) { showToast("RAW/DNG salvo em Pictures/camera/RAW ✓") }
                         }
                     }
-                    enqueueCapturedFile(savedFile, st)
+                    enqueueCapturedFile(savedFile, st, liveAnalysis = liveAnalysisAtShutter)
                 },
                 onError = { err ->
                     rawFile.delete()
@@ -189,19 +195,19 @@ import kotlin.math.roundToInt
             outputFile = tempFile,
             onSaved = { savedFile ->
                 if (extraCount == 0) {
-                    enqueueCapturedFile(savedFile, st)
+                    enqueueCapturedFile(savedFile, st, liveAnalysis = liveAnalysisAtShutter)
                 } else {
                     val extras = mutableListOf<File>()
                     fun captureExtra(remaining: Int) {
                         if (remaining <= 0) {
-                            enqueueCapturedFile(savedFile, st, extras.toList())
+                            enqueueCapturedFile(savedFile, st, extras.toList(), liveAnalysisAtShutter)
                             return
                         }
                         val f = File(ctx.cacheDir, "raw_bracket_${System.currentTimeMillis()}_$remaining.jpg")
                         cameraController.takePhotoToFile(
                             outputFile = f,
                             onSaved = { extras += f; captureExtra(remaining - 1) },
-                            onError = { enqueueCapturedFile(savedFile, st, extras.toList()) }
+                            onError = { enqueueCapturedFile(savedFile, st, extras.toList(), liveAnalysisAtShutter) }
                         )
                     }
                     captureExtra(extraCount)
@@ -215,7 +221,12 @@ import kotlin.math.roundToInt
         )
     }
 
-    internal suspend fun CameraViewModel.processCapturedFile(tempFile: File, snapshot: CameraUiState, extraFiles: List<File> = emptyList()) {
+    internal suspend fun CameraViewModel.processCapturedFile(
+        tempFile: File,
+        snapshot: CameraUiState,
+        extraFiles: List<File> = emptyList(),
+        liveAnalysis: LiveAnalysis = LiveAnalysis()
+    ) {
             val ctx = getApplication<Application>()
             try {
                 if (snapshot.settings.saveLocationExif &&
@@ -278,7 +289,7 @@ import kotlin.math.roundToInt
                             }
                             if (frames.size > 1) {
                                 val nightMode = snapshot.settings.nightMultiFrameEnabled &&
-                                    (snapshot.selectedPreset == PhotoPreset.CLEAN_NIGHT || snapshot.analysis.scene == SceneType.LOW_LIGHT)
+                                    (snapshot.selectedPreset == PhotoPreset.CLEAN_NIGHT || liveAnalysis.scene == SceneType.LOW_LIGHT)
                                 val fused = MultiFrameProcessor.fuse(frames, if (nightMode) MultiFrameProcessor.Mode.NIGHT else MultiFrameProcessor.Mode.HDR_PLUS)
                                 if (fused !== oriented) oriented.recycle()
                                 oriented = fused
@@ -291,9 +302,9 @@ import kotlin.math.roundToInt
                         // Analyze the actual captured frame (not the preview stream) so Auto IA
                         // reacts to the real exposure, colour cast and scene of the saved photo.
                         val captureAnalysis = if (smartTuning) {
-                            runCatching { ImageEnhancer.analyzeBitmap(oriented) }.getOrNull() ?: snapshot.analysis
+                            runCatching { ImageEnhancer.analyzeBitmap(oriented) }.getOrNull() ?: liveAnalysis
                         } else {
-                            snapshot.analysis
+                            liveAnalysis
                         }
                         val baseRecipe = ImageEnhancer.buildSmartRecipe(
                             preset = snapshot.selectedPreset,
@@ -436,7 +447,7 @@ import kotlin.math.roundToInt
             }
     }
 
-    internal fun decodeSafeForProcessing(file: File, maxDimension: Int = 4200): Bitmap? {
+    internal fun decodeSafeForProcessing(file: File, maxDimension: Int = 4800): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         var sample = 1
