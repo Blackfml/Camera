@@ -4,9 +4,15 @@ Aplicativo nativo Android de câmera inteligente e assistente de fotografia dese
 
 ## 📥 Downloads diretos (APKs prontos)
 
-- **[camera-v1.3.0-debug.apk (55 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.3.0-debug.apk)** — **mais recente**: **Retrato com desfoque real (FX 0–16)**, **captura em sequência sem travar**, **fotos em resolução máxima** e **Estúdio com 5 versões Auto IA**.
+- **[camera-v1.4.0-debug.apk (55 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.4.0-debug.apk)** — **mais recente**: **0.6× ultra-wide real na traseira** e **0.6× grande angular na frontal**.
 - **[camera-release.apk (Recomendado)](https://github.com/Blackfml/Camera/releases/latest/download/camera-release.apk)** — versão otimizada com R8, gerada automaticamente pelo GitHub Actions na release mais recente.
-- **[camera-v1.2.0-debug.apk (18 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.2.0-debug.apk)** — versão anterior com Modo Vídeo 4K/FHD/HD.
+- **[camera-v1.3.0-debug.apk (55 MB)](https://github.com/Blackfml/Camera/raw/main/releases/camera-v1.3.0-debug.apk)** — versão anterior com Retrato FX, rajada sem travar e Estúdio 5 versões Auto IA.
+
+## ✨ Novidades da v1.4
+
+- **Zoom 0.6× na câmera traseira (ultra-wide real)**: o app detecta a lente ultra-wide de 8 MP (120°) via Camera2 e troca automaticamente para ela ao tocar em `0.6×`, com chips `0.6 / 1 / 2 / 4` e pinch-to-zoom contínuo. Ao voltar para `1×` ele rebinda para o sensor principal HP3 de 200 MP (com OIS e extensões OEM). Em vídeo e nos modos com extensão o 0.6× é seguro (sem OIS/efeitos incompatíveis na auxiliar).
+- **Zoom 0.6× na câmera frontal (grande angular / wide selfie)**: como a frontal do Redmi Note 13 Pro 4G é uma lente única de 16 MP, o `0.6×` frontal ativa o enquadramento **Grande Angular** usando todo o campo 4:3 do sensor, com prévia expandida (letterbox) e em 16:9 salva o quadro 4:3 mais largo sem cortar as laterais. Quando o aparelho tiver uma lente frontal ultra-wide física, o app também passa a usá-la automaticamente.
+- **Chip 0.6× automático**: aparece tanto na traseira quanto na frontal; o zoom mínimo lógico vira 0.6× e o máximo continua o do sensor principal. Troca de lente traseira/frontal reinicia em 1×.
 
 ## ✨ Novidades da v1.3
 

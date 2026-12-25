@@ -160,6 +160,8 @@ fun CameraScreen(
                     )
                 }
         ) {
+            val frontSoftwareWide = state.lensFacing == androidx.camera.core.CameraSelector.LENS_FACING_FRONT &&
+                state.currentZoom < 0.88f
             AndroidView(
                 factory = { ctx ->
                     PreviewView(ctx).apply {
@@ -167,6 +169,14 @@ fun CameraScreen(
                         scaleType = PreviewView.ScaleType.FILL_CENTER
                         previewViewRef = this
                         viewModel.initAndBind(lifecycleOwner, this)
+                    }
+                },
+                update = { pv ->
+                    // Front 0.6x "wide selfie": show the full 4:3 sensor width (letterboxed)
+                    pv.scaleType = if (frontSoftwareWide) {
+                        PreviewView.ScaleType.FIT_CENTER
+                    } else {
+                        PreviewView.ScaleType.FILL_CENTER
                     }
                 },
                 modifier = Modifier.fillMaxSize()

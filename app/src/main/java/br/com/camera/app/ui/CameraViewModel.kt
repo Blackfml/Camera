@@ -33,6 +33,7 @@ import br.com.camera.app.camera.SmartCoach
 import br.com.camera.app.data.SettingsStore
 import br.com.camera.app.model.CameraMode
 import br.com.camera.app.model.CameraSettings
+import br.com.camera.app.model.CaptureAspectRatio
 import br.com.camera.app.model.CoachingTip
 import br.com.camera.app.model.DeviceDiagnostics
 import br.com.camera.app.model.EnhancementRecipe
@@ -86,6 +87,7 @@ data class CameraUiState(
     val mode: CameraMode = CameraMode.AUTO_PRO,
     val lensFacing: Int = CameraSelector.LENS_FACING_BACK,
     val currentZoom: Float = 1f,
+    val usingUltraWide: Boolean = false,
     val minZoom: Float = 1f,
     val maxZoom: Float = 8f,
     val flash: FlashOption = FlashOption.OFF,
@@ -232,6 +234,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             supportedVq.isNotEmpty() -> supportedVq.first()
             else -> st.videoQuality
         }
+        val wideAvailable = cameraController.hasUltraWideLens(st.lensFacing)
+        val useWideLens = wideAvailable && st.currentZoom < 0.88f
 
         cameraController.bindCamera(
             lifecycleOwner = owner,
@@ -242,6 +246,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             jpegQuality = st.settings.jpegQuality,
             flash = st.flash,
             videoQuality = effectiveVq,
+            useUltraWide = useWideLens,
             onBound = { minZ, maxZ, evMin, evMax, evStep, isoRange, shutterRange ->
                 _state.update { cur ->
                     val safeZoom = cur.currentZoom.coerceIn(minZ, maxZ)
@@ -250,6 +255,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         minZoom = minZ,
                         maxZoom = maxZ,
                         currentZoom = safeZoom,
+                        usingUltraWide = useWideLens,
                         supportsManualSensor = cameraController.supportsManualSensor,
                         isoRange = isoRange ?: (100..3200),
                         shutterRangeNs = shutterRange ?: (1_000_000L..250_000_000L),
@@ -267,7 +273,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 cameraController.applyManualSettings(_state.value.manual, _state.value.mode == CameraMode.MANUAL)
             },
             onError = { err ->
-                showToast("Erro ao iniciar câmera: ${err.localizedMessage ?: "tente novamente"}")
+                if (useWideLens) {
+                    _state.update { it.copy(currentZoom = 1f, usingUltraWide = false) }
+                    showToast("Ultra-wide indisponível; voltando para 1×")
+                    rebindCamera()
+                } else {
+                    showToast("Erro ao iniciar câmera: ${err.localizedMessage ?: "tente novamente"}")
+                }
             }
         )
     }
@@ -417,16 +429,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             CameraMode.MANUAL -> PhotoPreset.NATURAL_PRO
             CameraMode.VIDEO -> cur.selectedPreset
         }
-        val autoZoom = if (mode == CameraMode.PORTRAIT && cur.lensFacing == CameraSelector.LENS_FACING_BACK && cur.maxZoom >= 2f) {
-            2f
-        } else {
-            cur.currentZoom
+        val autoZoom = when {
+            mode == CameraMode.PORTRAIT && cur.lensFacing == CameraSelector.LENS_FACING_BACK &&
+                cur.maxZoom >= 2f -> 2f
+            // Ultra-wide auxiliary has no OIS and limited video modes: start video on 1x main
+            mode == CameraMode.VIDEO && cur.currentZoom < 0.88f -> 1f
+            else -> cur.currentZoom
         }
         _state.update {
             it.copy(
                 mode = mode,
                 selectedPreset = autoPreset,
                 currentZoom = autoZoom,
+                usingUltraWide = cameraController.hasUltraWideLens(cur.lensFacing) && autoZoom < 0.88f,
                 countdownRemaining = 0,
                 showProSliders = mode == CameraMode.MANUAL,
                 showPresetStrip = if (mode == CameraMode.MANUAL || mode == CameraMode.VIDEO) false else it.showPresetStrip
@@ -447,7 +462,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             CameraSelector.LENS_FACING_BACK
         }
-        _state.update { it.copy(lensFacing = next, currentZoom = 1f) }
+        _state.update { it.copy(lensFacing = next, currentZoom = 1f, usingUltraWide = false) }
         hapticTick()
         rebindCamera()
     }
@@ -455,6 +470,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setZoom(ratio: Float) {
         val st = _state.value
         val clamped = ratio.coerceIn(st.minZoom, st.maxZoom)
+        val wideAvailable = cameraController.hasUltraWideLens(st.lensFacing)
+        val wantWide = wideAvailable && clamped < 0.88f
+        if (wantWide != st.usingUltraWide) {
+            if (st.isRecording) return
+            val targetZoom = if (wantWide) clamped else maxOf(clamped, 1f)
+            _state.update { it.copy(currentZoom = targetZoom, usingUltraWide = wantWide) }
+            hapticTick()
+            rebindCamera()
+            return
+        }
         _state.update { it.copy(currentZoom = clamped) }
         cameraController.setZoomRatio(clamped)
     }
@@ -896,8 +921,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             oriented = ImageEnhancer.rotateDegrees(oriented, -roll)
                         }
 
-                        // Sensor always captures 4:3 high-res; crop to the chosen output frame
-                        oriented = ImageEnhancer.cropToAspectRatio(oriented, snapshot.settings.aspectRatio)
+                        // Sensor always captures 4:3 high-res; crop to the chosen output frame.
+                        // Front 0.6x wide selfie keeps the full 4:3 sensor width (software wide).
+                        val frontSoftwareWide = snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT &&
+                            snapshot.currentZoom < 0.88f
+                        val skipAspectCrop = frontSoftwareWide &&
+                            snapshot.settings.aspectRatio == CaptureAspectRatio.RATIO_16_9
+                        if (!skipAspectCrop) {
+                            oriented = ImageEnhancer.cropToAspectRatio(oriented, snapshot.settings.aspectRatio)
+                        }
 
                         val smartTuning = snapshot.selectedPreset == PhotoPreset.AUTO_AI ||
                             snapshot.mode != CameraMode.MANUAL
