@@ -14,11 +14,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +32,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -64,6 +70,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             CameraTheme {
                 val state by viewModel.state.collectAsState()
+                val prefs = remember { getSharedPreferences("camera_prefs", MODE_PRIVATE) }
+                var showOnboarding by remember { mutableStateOf(!prefs.getBoolean("onboarding_done", false)) }
 
                 val requiredPermissions = remember {
                     buildList {
@@ -159,6 +167,13 @@ class MainActivity : ComponentActivity() {
                         AppScreen.TIPS_LIBRARY -> TipsLibraryScreen(viewModel = viewModel)
                     }
 
+                    if (showOnboarding) {
+                        OnboardingOverlay(onFinish = {
+                            prefs.edit().putBoolean("onboarding_done", true).apply()
+                            showOnboarding = false
+                        })
+                    }
+
                     if (state.showSettingsSheet) {
                         SettingsSheet(
                             settings = state.settings,
@@ -200,6 +215,61 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             super.onKeyDown(keyCode, event)
+        }
+    }
+}
+
+
+@Composable
+private fun OnboardingOverlay(onFinish: () -> Unit) {
+    var page by remember { mutableStateOf(0) }
+    val pages = listOf(
+        Triple("Fotografe como profissional", "Dicas em tempo real de luz, composição, ângulo e nitidez. O app analisa a cena e sugere ajustes sem atrapalhar.", "Começar"),
+        Triple("Estúdio com IA local", "Edite com receitas, HSL, curvas, LUTs .cube, histórico desfazer/refazer e exportação para redes sociais — tudo no aparelho.", "Ver recursos"),
+        Triple("Mais controle, menos esforço", "HDR+/Noite multi-quadro, RAW/DNG, longa exposição, timelapse, HEVC, galeria integrada e captura mãos livres por palma ou voz.", "Usar o app")
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xEE000000))
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(CameraColors.SurfaceDark, RoundedCornerShape(22.dp))
+                .border(1.dp, CameraColors.Amber.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = CameraColors.Amber, modifier = Modifier.size(42.dp))
+            Spacer(Modifier.height(14.dp))
+            Text(pages[page].first, color = CameraColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(10.dp))
+            Text(pages[page].second, color = CameraColors.TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center, lineHeight = 21.sp)
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+                repeat(3) { i ->
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .size(if (i == page) 10.dp else 7.dp)
+                            .background(if (i == page) CameraColors.Amber else CameraColors.TextMuted, RoundedCornerShape(50))
+                    ) {}
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Button(
+                onClick = {
+                    if (page < pages.lastIndex) page++ else onFinish()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = CameraColors.Amber, contentColor = Color(0xFF140D00)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(pages[page].third, fontWeight = FontWeight.Bold) }
+            TextButton(onClick = onFinish) { Text("Pular", color = CameraColors.TextSecondary) }
         }
     }
 }

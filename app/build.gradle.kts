@@ -94,7 +94,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     // CameraX + Camera2 Interop + OEM Extensions (HDR / Night / Bokeh)
-    val cameraxVersion = "1.3.4"
+    val cameraxVersion = "1.5.3"
     implementation("androidx.camera:camera-core:$cameraxVersion")
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")

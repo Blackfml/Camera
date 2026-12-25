@@ -198,6 +198,7 @@ class CameraController(
         stabilizationMode: VideoStabilizationMode = VideoStabilizationMode.OIS_EIS,
         preferHevc: Boolean = false,
         useUltraWide: Boolean = false,
+        rawDngEnabled: Boolean = false,
         onBound: (minZoom: Float, maxZoom: Float, evMin: Int, evMax: Int, evStep: Float, isoRange: IntRange?, shutterRangeNs: LongRange?) -> Unit,
         onError: (Throwable) -> Unit
     ) {
@@ -316,6 +317,7 @@ class CameraController(
                 .setResolutionSelector(captureSelector)
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setJpegQuality(jpegQuality.coerceIn(85, 100))
+                .setOutputFormat(if (rawDngEnabled) ImageCapture.OUTPUT_FORMAT_RAW_JPEG else ImageCapture.OUTPUT_FORMAT_JPEG)
                 .setFlashMode(
                     when (flash) {
                         FlashOption.OFF -> ImageCapture.FLASH_MODE_OFF
@@ -680,6 +682,34 @@ class CameraController(
         }
 
         c2Control.setCaptureRequestOptions(optionsBuilder.build())
+    }
+
+    fun takePhotoWithRawToFiles(
+        jpegFile: File,
+        rawFile: File,
+        onSaved: (File) -> Unit,
+        onError: (Throwable) -> Unit
+    ) {
+        val capture = imageCapture
+        if (capture == null) {
+            onError(IllegalStateException("Câmera ainda não está pronta"))
+            return
+        }
+        val jpegOptions = ImageCapture.OutputFileOptions.Builder(jpegFile).build()
+        val rawOptions = ImageCapture.OutputFileOptions.Builder(rawFile).build()
+        capture.takePicture(
+            jpegOptions,
+            rawOptions,
+            mainExecutor,
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    onSaved(jpegFile)
+                }
+                override fun onError(exception: ImageCaptureException) {
+                    onError(exception)
+                }
+            }
+        )
     }
 
     fun takePhotoToFile(

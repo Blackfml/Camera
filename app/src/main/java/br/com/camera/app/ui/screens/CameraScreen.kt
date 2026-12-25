@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.Nightlight
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Timelapse
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
@@ -596,6 +597,12 @@ fun CameraScreen(
                                 label = "${state.videoFps} fps",
                                 active = state.videoFps >= 60,
                                 onClick = viewModel::cycleVideoFps
+                            )
+                            MiniToolButton(
+                                icon = Icons.Rounded.Timelapse,
+                                label = if (state.timelapseInterval == br.com.camera.app.model.TimelapseInterval.OFF) "Timelapse" else "⏱ ${state.timelapseInterval.label}",
+                                active = state.timelapseInterval != br.com.camera.app.model.TimelapseInterval.OFF,
+                                onClick = viewModel::cycleTimelapseInterval
                             )
                             MiniToolButton(
                                 icon = Icons.Rounded.CenterFocusStrong,

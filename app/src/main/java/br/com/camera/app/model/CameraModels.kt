@@ -417,6 +417,7 @@ data class CameraSettings(
     val showZebraStripes: Boolean = false,
     val showFocusPeaking: Boolean = false,
     val handFreeCapture: Boolean = false,
+    val voiceCommands: Boolean = false,
     val saveLocationExif: Boolean = false
 )
 

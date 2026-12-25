@@ -62,6 +62,10 @@ fun SettingsSheet(
             runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) } }
         }
     }
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onUpdate(settings.copy(saveLocationExif = granted), false)
+        if (!granted) android.widget.Toast.makeText(context, "Permissão de localização negada", android.widget.Toast.LENGTH_SHORT).show()
+    }
     val importFav = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && viewModel != null) scope.launch {
             val text = runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull() ?: return@launch
@@ -303,8 +307,15 @@ fun SettingsSheet(
             SettingToggle("Zebra de superexposição", "Listras nas áreas estouradas", settings.showZebraStripes) { onUpdate(settings.copy(showZebraStripes = it), false) }
             SettingToggle("Foco peaking", "Destaca bordas em foco no visor", settings.showFocusPeaking) { onUpdate(settings.copy(showFocusPeaking = it), false) }
             SettingToggle("Modo uma mão", "Aproxima os controles principais do polegar", settings.oneHandMode) { onUpdate(settings.copy(oneHandMode = it), false) }
-            SettingToggle("Captura mãos livres", "Dispara por palmas ou comando de voz", settings.handFreeCapture) { onUpdate(settings.copy(handFreeCapture = it), false) }
-            SettingToggle("Localização no EXIF (GPS)", "Marca onde a foto foi tirada", settings.saveLocationExif) { onUpdate(settings.copy(saveLocationExif = it), false) }
+            SettingToggle("Captura mãos livres", "Dispara por palmas", settings.handFreeCapture) { onUpdate(settings.copy(handFreeCapture = it), false) }
+            SettingToggle("Comandos de voz", "Diga \"foto\", \"trocar câmera\" ou \"vídeo\" (usa microfone)", settings.voiceCommands) { onUpdate(settings.copy(voiceCommands = it), false) }
+            SettingToggle("Localização no EXIF (GPS)", "Marca onde a foto foi tirada", settings.saveLocationExif) { enabled ->
+                if (enabled && androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    locationPermission.launch(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                } else {
+                    onUpdate(settings.copy(saveLocationExif = enabled), false)
+                }
+            }
 
             Spacer(Modifier.height(12.dp))
             HorizontalDivider(color = CameraColors.GlassBorder)
@@ -367,6 +378,30 @@ fun SettingsSheet(
                         )
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                Button(
+                    onClick = {
+                        val txt = buildString {
+                            appendLine("camera Diagnóstico")
+                            appendLine("Aparelho: ${diagnostics.manufacturer} ${diagnostics.model} (Android ${diagnostics.androidVersion})")
+                            appendLine("Camera2 API: ${diagnostics.hardwareLevel}")
+                            appendLine("Resolução Máx. JPEG: ${diagnostics.maxJpegResolution}")
+                            appendLine("OIS: ${diagnostics.supportsOis}")
+                            appendLine("Manual ISO/Vel: ${diagnostics.supportsManualSensor}")
+                            appendLine("RAW/DNG: ${diagnostics.supportsRawDng}")
+                            appendLine("Extensões: HDR=${diagnostics.supportsHdrExtension} Noite=${diagnostics.supportsNightExtension} Retrato=${diagnostics.supportsBokehExtension}")
+                            diagnostics.availableLenses.take(5).forEach { l ->
+                                appendLine("Lente ${l.id}: ${l.label} ${l.maxJpegSize.width}x${l.maxJpegSize.height} f/${l.aperture} OIS=${l.supportsOis}")
+                            }
+                        }
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(txt))
+                        android.widget.Toast.makeText(context, "Diagnóstico copiado ✓", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CameraColors.SurfaceElevated, contentColor = CameraColors.Amber),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Copiar Diagnóstico", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
     }

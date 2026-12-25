@@ -32,6 +32,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
 import br.com.camera.app.processing.ThermalGuard
+import br.com.camera.app.processing.TimelapseEncoder
+import br.com.camera.app.processing.HevcTranscoder
+import br.com.camera.app.model.TimelapseInterval
 import br.com.camera.app.camera.CameraController
 import br.com.camera.app.camera.LevelSensor
 import br.com.camera.app.camera.LevelState
@@ -70,6 +73,7 @@ import br.com.camera.app.processing.CubeLutProcessor
 import br.com.camera.app.processing.StudioInspector
 import br.com.camera.app.processing.RgbHistogram
 import br.com.camera.app.processing.HandsFreeClapDetector
+import br.com.camera.app.processing.VoiceCommandListener
 import br.com.camera.app.processing.MultiFrameProcessor
 import br.com.camera.app.processing.RecipeHistory
 import br.com.camera.app.processing.MediaStoreHelper
@@ -82,6 +86,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -186,7 +191,10 @@ data class CameraUiState(
     val studioHistogram: RgbHistogram? = null,
     val studioExif: List<Pair<String, String>> = emptyList(),
     val longExposureMode: LongExposureMode = LongExposureMode.OFF,
-    val deviceOrientationDegrees: Int = 0
+    val deviceOrientationDegrees: Int = 0,
+    val timelapseInterval: TimelapseInterval = TimelapseInterval.OFF,
+    val isTimelapseActive: Boolean = false,
+    val isTimelapseEncoding: Boolean = false
 )
 
 @OptIn(ExperimentalCamera2Interop::class)
@@ -235,7 +243,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var studioLut: CubeLut? = null
     private var smoothedEvStops = 0f
     private var clapDetector: HandsFreeClapDetector? = null
+    private var voiceListener: VoiceCommandListener? = null
     private var orientationListener: android.view.OrientationEventListener? = null
+    private var timelapseJob: Job? = null
+    private var bindRetryJob: Job? = null
+    private var bindRetryCount: Int = 0
+    private var timelapseActive = false
+    @Volatile private var timelapseFramesDir: File? = null
     private var studioLeveledPath: String? = null
     private val studioSaveMutex = Mutex()
     private var shutterSoundPlayer: MediaActionSound? = null
@@ -301,17 +315,37 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun updateHandsFree() {
-        val active = _state.value.settings.handFreeCapture && _state.value.screen == AppScreen.CAMERA
-        if (active) {
-            if (clapDetector == null) clapDetector = HandsFreeClapDetector(getApplication(), viewModelScope) {
-                val st = _state.value
-                if (st.screen == AppScreen.CAMERA && st.isCameraReady && !st.isRecording && !st.isCapturing && st.countdownRemaining == 0) {
-                    onShutterClicked()
+        val st = _state.value
+        val onCamera = st.screen == AppScreen.CAMERA
+        val voiceActive = onCamera && st.settings.voiceCommands && !st.isRecording
+        if (voiceActive) {
+            if (voiceListener == null) voiceListener = VoiceCommandListener(getApplication()) { cmd ->
+                val cur = _state.value
+                if (cur.screen != AppScreen.CAMERA || !cur.isCameraReady || cur.isRecording || cur.isCapturing) return@VoiceCommandListener
+                when (cmd) {
+                    "photo" -> if (cur.mode == CameraMode.VIDEO) showToast("Diga \"vídeo\" para gravar") else onShutterClicked()
+                    "flip" -> switchLens()
+                    "video" -> {
+                        if (cur.mode != CameraMode.VIDEO) setMode(CameraMode.VIDEO)
+                        showToast("Modo vídeo ativado — diga \"parar\" para encerrar")
+                    }
+                    "stop" -> if (cur.isTimelapseActive) stopTimelapseRecording()
                 }
             }
-            clapDetector?.start()
-        } else {
+            voiceListener?.start()
             clapDetector?.stop()
+        } else {
+            voiceListener?.stop()
+            val clapActive = onCamera && st.settings.handFreeCapture && !st.settings.voiceCommands
+            if (clapActive) {
+                if (clapDetector == null) clapDetector = HandsFreeClapDetector(getApplication(), viewModelScope) {
+                    val s = _state.value
+                    if (s.screen == AppScreen.CAMERA && s.isCameraReady && !s.isRecording && !s.isCapturing && s.countdownRemaining == 0) {
+                        onShutterClicked()
+                    }
+                }
+                clapDetector?.start()
+            } else clapDetector?.stop()
         }
     }
 
@@ -372,6 +406,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val wideAvailable = cameraController.hasUltraWideLens(st.lensFacing)
         val useWideLens = wideAvailable && st.currentZoom < 0.88f
 
+        bindRetryJob?.cancel()
         cameraController.bindCamera(
             lifecycleOwner = owner,
             previewView = pv,
@@ -385,7 +420,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             stabilizationMode = st.settings.videoStabilization,
             preferHevc = effectiveCodec == VideoCodec.HEVC,
             useUltraWide = useWideLens,
+            rawDngEnabled = st.settings.rawDngEnabled && st.diagnostics.supportsRawDng && st.mode != CameraMode.VIDEO,
             onBound = { minZ, maxZ, evMin, evMax, evStep, isoRange, shutterRange ->
+                bindRetryCount = 0
                 _state.update { cur ->
                     val safeZoom = cur.currentZoom.coerceIn(minZ, maxZ)
                     cur.copy(
@@ -430,8 +467,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _state.update { it.copy(currentZoom = 1f, usingUltraWide = false) }
                     showToast("Ultra-wide indisponível; voltando para 1×")
                     rebindCamera()
+                } else if (bindRetryCount < 3) {
+                    val attempt = bindRetryCount++
+                    _state.update { it.copy(isCameraReady = false) }
+                    showToast("Câmera ocupada — reconectando (${attempt + 1}/3)…")
+                    bindRetryJob = viewModelScope.launch {
+                        delay(600L * (1L shl attempt))
+                        rebindCamera()
+                    }
                 } else {
-                    showToast("Erro ao iniciar câmera: ${err.localizedMessage ?: "tente novamente"}")
+                    bindRetryCount = 0
+                    showToast("Não foi possível iniciar a câmera: ${err.localizedMessage ?: "feche outros apps e tente novamente"}")
                 }
             }
         )
@@ -813,8 +859,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (st.isCapturing || !st.isCameraReady) return
 
         if (st.mode == CameraMode.VIDEO) {
-            if (st.isRecording) {
+            if (st.isTimelapseActive) {
+                stopTimelapseRecording()
+            } else if (st.isRecording) {
                 cameraController.stopRecording()
+            } else if (st.timelapseInterval != TimelapseInterval.OFF) {
+                startTimelapseRecording()
             } else {
                 startVideoRecording()
             }
@@ -1029,6 +1079,105 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Codec: ${codec.label}")
     }
 
+    fun cycleTimelapseInterval() {
+        val cur = _state.value
+        if (cur.isRecording || cur.isTimelapseEncoding) { showToast("Pare a gravação primeiro"); return }
+        val entries = TimelapseInterval.entries
+        val next = entries[(entries.indexOf(cur.timelapseInterval) + 1) % entries.size]
+        _state.update { it.copy(timelapseInterval = next) }
+        showToast(if (next == TimelapseInterval.OFF) "Timelapse desligado" else "Timelapse: 1 foto a cada ${next.seconds}s")
+    }
+
+    private fun startTimelapseRecording() {
+        val st = _state.value
+        if (st.isRecording || st.isTimelapseEncoding || st.timelapseInterval == TimelapseInterval.OFF) return
+        val ctx = getApplication<Application>()
+        val dir = File(ctx.cacheDir, "timelapse_${System.currentTimeMillis()}").apply { mkdirs() }
+        timelapseFramesDir = dir
+        timelapseActive = true
+        _state.update { it.copy(isRecording = true, isRecordingPaused = false, recordingDurationMs = 0L, isTimelapseActive = true, thermalWarning = null) }
+        val start = System.currentTimeMillis()
+        val intervalMs = st.timelapseInterval.seconds * 1000L
+        timelapseJob = viewModelScope.launch(Dispatchers.IO) {
+            var idx = 0
+            while (isActive && timelapseActive) {
+                val raw = File(dir, "raw_${idx}_${System.currentTimeMillis()}.jpg")
+                val got = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    cameraController.takePhotoToFile(raw, { got.complete(true) }, { got.complete(false) })
+                }
+                val ok = runCatching { got.await() }.getOrDefault(false)
+                if (ok) {
+                    runCatching {
+                        val bmp = android.graphics.BitmapFactory.decodeFile(raw.absolutePath)
+                        if (bmp != null) {
+                            val w = 1280; val h = 720
+                            val scaled = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            val c = android.graphics.Canvas(scaled)
+                            c.drawColor(android.graphics.Color.BLACK)
+                            val sc = maxOf(w.toFloat() / bmp.width, h.toFloat() / bmp.height)
+                            val dw = (bmp.width * sc).toInt(); val dh = (bmp.height * sc).toInt()
+                            c.drawBitmap(bmp, null, android.graphics.Rect((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                            java.io.FileOutputStream(File(dir, "frame_${idx.toString().padStart(5, '0')}.jpg")).use { out -> scaled.compress(Bitmap.CompressFormat.JPEG, 90, out) }
+                            bmp.recycle(); scaled.recycle()
+                        }
+                    }
+                    raw.delete()
+                    idx++
+                    val elapsed = System.currentTimeMillis() - start
+                    _state.update { it.copy(recordingDurationMs = elapsed) }
+                }
+                val spent = System.currentTimeMillis() - (start + idx * intervalMs)
+                if (spent < intervalMs) delay(intervalMs - spent)
+            }
+        }
+        showToast("Timelapse iniciado (${st.timelapseInterval.label}) — toque para parar")
+        hapticTick()
+    }
+
+    private fun stopTimelapseRecording() {
+        if (!timelapseActive) return
+        voiceListener?.stop()
+        clapDetector?.stop()
+        timelapseActive = false
+        timelapseJob?.cancel(); timelapseJob = null
+        _state.update { it.copy(isRecording = false, isTimelapseActive = false, isRecordingPaused = false) }
+        val dir = timelapseFramesDir
+        val ctx = getApplication<Application>()
+        if (dir == null) return
+        val frames = dir.listFiles { f -> f.name.startsWith("frame_") && f.name.endsWith(".jpg") }?.sortedBy { it.name }.orEmpty()
+        if (frames.size < 2) {
+            showToast("Grave pelo menos 2 quadros para gerar o timelapse")
+            dir.deleteRecursively(); timelapseFramesDir = null
+            return
+        }
+        _state.update { it.copy(isTimelapseEncoding = true) }
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val tmp = File(ctx.cacheDir, "timelapse_${System.currentTimeMillis()}.mp4")
+                val encoded = TimelapseEncoder.encode(frames, tmp)
+                if (!encoded) { tmp.delete(); return@withContext false }
+                runCatching {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Video.Media.DISPLAY_NAME, "TIMELAPSE_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4")
+                        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/camera")
+                    }
+                    val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+                    ctx.contentResolver.openOutputStream(uri)?.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+                    _state.update { it.copy(lastThumbUri = uri, lastThumbIsVideo = true) }
+                    true
+                }.getOrDefault(false).also { tmp.delete() }
+            }
+            dir.deleteRecursively(); timelapseFramesDir = null
+            withContext(Dispatchers.Main) {
+                _state.update { it.copy(isTimelapseEncoding = false, recordingDurationMs = 0L) }
+                showToast(if (ok) "Timelapse salvo em Movies/camera ✓ (${frames.size} quadros)" else "Falha ao codificar timelapse")
+                if (ok) hapticTick()
+            }
+        }
+    }
+
     private fun startVideoRecording() {
         val ctx = getApplication<Application>()
         val st = _state.value
@@ -1155,14 +1304,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     val uri = event.outputResults.outputUri
                     if (uri != Uri.EMPTY) {
-                        showToast("Vídeo salvo em Movies/camera (Filmes)")
+                        val useHevc = _state.value.videoCodec == VideoCodec.HEVC && cameraController.isHevcEncoderAvailable()
+                        if (useHevc) showToast("Convertendo vídeo para H.265/HEVC…") else showToast("Vídeo salvo em Movies/camera (Filmes)")
                         hapticTick()
                         viewModelScope.launch(Dispatchers.IO) {
-                            val thumb = MediaStoreHelper.loadVideoThumbnail(getApplication(), uri, 180)
+                            val finalUri = if (useHevc) {
+                                val converted = runCatching {
+                                    HevcTranscoder.transcodeToGallery(
+                                        getApplication(),
+                                        uri,
+                                        "VID_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}_HEVC.mp4"
+                                    )
+                                }.getOrNull()
+                                if (converted != null) {
+                                    // Re-run encoding off the main thread is unnecessary: method does the heavy work.
+                                    runCatching { getApplication<Application>().contentResolver.delete(uri, null, null) }
+                                    withContext(Dispatchers.Main) { showToast("Vídeo HEVC salvo em Movies/camera ✓") }
+                                    converted
+                                } else {
+                                    withContext(Dispatchers.Main) { showToast("Conversão HEVC falhou; mantido H.264") }
+                                    null
+                                }
+                            } else null
+                            val display = finalUri ?: uri
+                            val thumb = MediaStoreHelper.loadVideoThumbnail(getApplication(), display, 180)
                             withContext(Dispatchers.Main) {
                                 _state.update {
                                     it.copy(
-                                        lastThumbUri = uri,
+                                        lastThumbUri = display,
                                         lastThumbBitmap = thumb ?: it.lastThumbBitmap,
                                         lastThumbIsVideo = true
                                     )
@@ -1243,7 +1412,35 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val wantNight = st.settings.nightMultiFrameEnabled &&
             (st.selectedPreset == PhotoPreset.CLEAN_NIGHT || st.analysis.scene == SceneType.LOW_LIGHT)
         val wantHdr = st.settings.hdrPlusEnabled && st.analysis.scene == SceneType.BACKLIGHT
-        val extraCount = if ((wantNight || wantHdr) && !st.settings.saveOriginalToo) 2 else 0
+        val rawRequested = st.settings.rawDngEnabled && st.diagnostics.supportsRawDng && st.mode != CameraMode.VIDEO
+        val extraCount = if ((wantNight || wantHdr) && !st.settings.saveOriginalToo && !rawRequested) 2 else 0
+        if (rawRequested) {
+            val rawFile = File(ctx.cacheDir, "raw_${System.currentTimeMillis()}.dng")
+            cameraController.takePhotoWithRawToFiles(
+                jpegFile = tempFile,
+                rawFile = rawFile,
+                onSaved = { savedFile ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            val savedRaw = MediaStoreHelper.saveRawFileToGallery(
+                                ctx,
+                                rawFile,
+                                "RAW_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.dng"
+                            )
+                            rawFile.delete()
+                            if (savedRaw != null) withContext(Dispatchers.Main) { showToast("RAW/DNG salvo em Pictures/camera/RAW ✓") }
+                        }
+                    }
+                    enqueueCapturedFile(savedFile, st)
+                },
+                onError = { err ->
+                    rawFile.delete()
+                    _state.update { it.copy(isCapturing = false, isProcessing = it.pendingCaptures > 0) }
+                    showToast("Falha no RAW/DNG: ${err.localizedMessage ?: "erro"}")
+                }
+            )
+            return
+        }
         cameraController.takePhotoToFile(
             outputFile = tempFile,
             onSaved = { savedFile ->
@@ -2322,6 +2519,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        voiceListener?.stop()
+        clapDetector?.stop()
+        timelapseActive = false
+        timelapseJob?.cancel()
+        timelapseFramesDir?.deleteRecursively()
         super.onCleared()
         clearLeveledFile()
         levelSensor.stop()

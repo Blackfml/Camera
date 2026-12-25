@@ -56,6 +56,7 @@ class SettingsStore(private val context: Context) {
         val ZEBRA = booleanPreferencesKey("show_zebra_stripes")
         val PEAKING = booleanPreferencesKey("show_focus_peaking")
         val HANDS_FREE = booleanPreferencesKey("hand_free_capture")
+        val VOICE_COMMANDS = booleanPreferencesKey("voice_commands")
         val GPS_EXIF = booleanPreferencesKey("save_location_exif")
         val FAVORITE_RECIPES = stringPreferencesKey("favorite_recipes")
     }
@@ -236,6 +237,7 @@ class SettingsStore(private val context: Context) {
             showZebraStripes = prefs[Keys.ZEBRA] ?: false,
             showFocusPeaking = prefs[Keys.PEAKING] ?: false,
             handFreeCapture = prefs[Keys.HANDS_FREE] ?: false,
+            voiceCommands = prefs[Keys.VOICE_COMMANDS] ?: false,
             saveLocationExif = prefs[Keys.GPS_EXIF] ?: false
         )
     }
@@ -273,6 +275,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.ZEBRA] = settings.showZebraStripes
             prefs[Keys.PEAKING] = settings.showFocusPeaking
             prefs[Keys.HANDS_FREE] = settings.handFreeCapture
+            prefs[Keys.VOICE_COMMANDS] = settings.voiceCommands
             prefs[Keys.GPS_EXIF] = settings.saveLocationExif
         }
     }
