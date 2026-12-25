@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.6.1 (versionCode 9)
+
+### Arquitetura e desempenho
+- `CameraViewModel` modularizado em `CameraViewModelStudio.kt`, `CameraViewModelVideo.kt` e `CameraViewModelCapture.kt` (de ~2.537 para ~1.030 linhas no núcleo).
+- Análise ao vivo separada em `liveAnalysis: StateFlow<LiveAnalysis>`; UI do visor deixa de recompor o estado inteiro em cada frame.
+
+### Interface
+- Configurações reorganizadas em 4 abas: Câmera, Vídeo, Captura e Sistema.
+- Galeria com skeleton de carregamento, estado vazio ilustrado e ação "Abrir Câmera".
+- Dicas com ilustrações por categoria.
+
+### Cor e qualidade
+- Perfil de cor selecionável: sRGB ou Display P3, aplicado na captura e na exportação do Estúdio.
+- Novos testes unitários para Auto EV suave, compensação de exposição, perfis de cor e geometria.
+
+### Entrega
+- Assinatura release com keystore próprio configurada via secrets (`RELEASE_KEYSTORE_BASE64` etc.).
+- Histórico Git limpo de APKs antigos.
+
 ## v1.6.0 (versionCode 8)
 
 ### Captura e processamento

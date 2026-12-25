@@ -1,5 +1,6 @@
 package br.com.camera.app.model
 
+
 import android.util.Size
 import androidx.compose.runtime.Immutable
 
@@ -395,6 +396,7 @@ data class CameraSettings(
     val coachingEnabled: Boolean = true,
     val aspectRatio: CaptureAspectRatio = CaptureAspectRatio.RATIO_4_3,
     val jpegQuality: Int = 100,
+    val colorProfile: br.com.camera.app.processing.ColorProfile = br.com.camera.app.processing.ColorProfile.SRGB,
     val autoOpenStudio: Boolean = false,
     val hapticFeedback: Boolean = true,
     val shutterSound: Boolean = false,

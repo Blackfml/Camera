@@ -1,5 +1,7 @@
 package br.com.camera.app.ui.screens
 
+import br.com.camera.app.ui.*
+
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -66,6 +68,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -119,6 +122,7 @@ fun CameraScreen(
     state: CameraUiState,
     viewModel: CameraViewModel
 ) {
+    val liveAnalysis by viewModel.liveAnalysis.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
 
@@ -238,7 +242,7 @@ fun CameraScreen(
 
             AgslPreviewOverlay(recipe = state.autoAiPreviewRecipe, enabled = state.settings.agslPreview && !isVideoMode)
             ZebraPeakingOverlay(
-                analysis = state.analysis,
+                analysis = liveAnalysis,
                 showZebra = state.settings.showZebraStripes,
                 showPeaking = state.settings.showFocusPeaking
             )
@@ -308,7 +312,7 @@ fun CameraScreen(
                 // Mini Live Histogram (optional)
                 if (state.settings.showHistogram) {
                     MiniHistogram(
-                        bins = state.analysis.histogram,
+                        bins = liveAnalysis.histogram,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(10.dp)
@@ -333,7 +337,7 @@ fun CameraScreen(
                 } else if (state.settings.coachingEnabled) {
                     // Smart Coaching Pill & Expandable Mentor Card
                     CoachHud(
-                        scene = state.analysis.scene,
+                        scene = liveAnalysis.scene,
                         tip = state.currentTip,
                         expanded = state.showCoachExpanded,
                         onToggleExpand = viewModel::toggleCoachExpanded,
@@ -418,7 +422,7 @@ fun CameraScreen(
                 } else {
                     val autoRecipe = state.autoAiPreviewRecipe
                     val autoHints = buildList {
-                        if (state.analysis.scene != SceneType.BALANCED) add(state.analysis.scene.label)
+                        if (liveAnalysis.scene != SceneType.BALANCED) add(liveAnalysis.scene.label)
                         if (autoRecipe.dehaze > 0.08f) add("−Névoa")
                         if (autoRecipe.exposureEv > 0.05f) add("+Luz") else if (autoRecipe.exposureEv < -0.05f) add("−Luz")
                         if (autoRecipe.vibrance > 0.16f) add("+Cor")

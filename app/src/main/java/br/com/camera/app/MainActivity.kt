@@ -1,5 +1,7 @@
 package br.com.camera.app
 
+import br.com.camera.app.ui.*
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build

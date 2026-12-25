@@ -1,5 +1,6 @@
 package br.com.camera.app.data
 
+
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -34,6 +35,7 @@ class SettingsStore(private val context: Context) {
         val COACHING = booleanPreferencesKey("coaching_enabled")
         val ASPECT_RATIO = stringPreferencesKey("aspect_ratio")
         val JPEG_QUALITY = intPreferencesKey("jpeg_quality")
+        val COLOR_PROFILE = stringPreferencesKey("color_profile")
         val AUTO_OPEN_STUDIO = booleanPreferencesKey("auto_open_studio")
         val HAPTICS = booleanPreferencesKey("haptic_feedback")
         val SHUTTER_SOUND = booleanPreferencesKey("shutter_sound")
@@ -213,6 +215,7 @@ class SettingsStore(private val context: Context) {
             aspectRatio = prefs[Keys.ASPECT_RATIO]?.let { runCatching { CaptureAspectRatio.valueOf(it) }.getOrNull() }
                 ?: CaptureAspectRatio.RATIO_4_3,
             jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 100,
+            colorProfile = runCatching { br.com.camera.app.processing.ColorProfile.valueOf(prefs[Keys.COLOR_PROFILE] ?: "SRGB") }.getOrDefault(br.com.camera.app.processing.ColorProfile.SRGB),
             autoOpenStudio = prefs[Keys.AUTO_OPEN_STUDIO] ?: false,
             hapticFeedback = prefs[Keys.HAPTICS] ?: true,
             shutterSound = prefs[Keys.SHUTTER_SOUND] ?: false,
@@ -253,6 +256,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.COACHING] = settings.coachingEnabled
             prefs[Keys.ASPECT_RATIO] = settings.aspectRatio.name
             prefs[Keys.JPEG_QUALITY] = settings.jpegQuality
+            prefs[Keys.COLOR_PROFILE] = settings.colorProfile.name
             prefs[Keys.AUTO_OPEN_STUDIO] = settings.autoOpenStudio
             prefs[Keys.HAPTICS] = settings.hapticFeedback
             prefs[Keys.SHUTTER_SOUND] = settings.shutterSound

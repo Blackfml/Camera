@@ -1,5 +1,7 @@
 package br.com.camera.app.ui.screens
 
+import br.com.camera.app.ui.*
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -176,6 +178,15 @@ private fun TipCard(
     onTryInCamera: () -> Unit
 ) {
     val isRedmi = tip.category == TipCategory.REDMI
+    val illustration = when (tip.category) {
+        TipCategory.PORTRAIT -> "👤"
+        TipCategory.FOOD -> "🍽️"
+        TipCategory.REDMI -> "⚡"
+        TipCategory.COMPOSITION -> "📐"
+        TipCategory.LIGHT -> "💡"
+        TipCategory.EDITING -> "🎨"
+        else -> "📸"
+    }
     val hasAction = tip.tryMode != null || tip.tryGrid != null || tip.tryPreset != null || tip.tryZoom != null
 
     Column(
@@ -212,7 +223,7 @@ private fun TipCard(
 
         Spacer(Modifier.height(8.dp))
         Text(
-            text = tip.title,
+            text = "$illustration ${tip.title}",
             color = CameraColors.TextPrimary,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold

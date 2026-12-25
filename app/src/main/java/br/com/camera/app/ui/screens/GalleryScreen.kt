@@ -1,5 +1,7 @@
 package br.com.camera.app.ui.screens
 
+import br.com.camera.app.ui.*
+
 import android.content.ContentUris
 import android.content.Intent
 import android.net.Uri
@@ -50,12 +52,14 @@ fun GalleryScreen(viewModel: CameraViewModel) {
     var filter by remember { mutableStateOf(GalleryFilter.ALL) }
     var items by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
     var reload by remember { mutableStateOf(0) }
+    var loading by remember { mutableStateOf(true) }
     var pendingDelete by remember { mutableStateOf<GalleryItem?>(null) }
     val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) reload++
     }
 
     LaunchedEffect(reload, filter) {
+        loading = true
         items = withContext(Dispatchers.IO) {
             val list = mutableListOf<GalleryItem>()
             val projection = arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.Images.Media.DESCRIPTION)
@@ -80,6 +84,7 @@ fun GalleryScreen(viewModel: CameraViewModel) {
             }
             list
         }
+        loading = false
     }
 
     Column(Modifier.fillMaxSize().background(CameraColors.Obsidian).statusBarsPadding()) {
@@ -99,9 +104,24 @@ fun GalleryScreen(viewModel: CameraViewModel) {
                 }
             }
         }
-        if (items.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Nenhuma mídia encontrada nesta categoria.", color = CameraColors.TextSecondary, fontSize = 14.sp)
+        if (loading) {
+            LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxSize().padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                items(12) {
+                    Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(CameraColors.SurfaceElevated.copy(alpha = 0.6f)))
+                }
+            }
+        } else if (items.isEmpty()) {
+            Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text("📷", fontSize = 48.sp)
+                Spacer(Modifier.height(12.dp))
+                Text("Nada por aqui ainda", color = CameraColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("Suas fotos e vídeos aparecerão aqui. Capture algo novo ou troque o filtro acima.", color = CameraColors.TextSecondary, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Spacer(Modifier.height(18.dp))
+                Button(onClick = viewModel::openCameraScreen, colors = ButtonDefaults.buttonColors(containerColor = CameraColors.Amber, contentColor = Color(0xFF140D00)), shape = RoundedCornerShape(12.dp)) {
+                    Text("Abrir Câmera", fontWeight = FontWeight.Bold)
+                }
             }
         } else {
             LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxSize().padding(8.dp),

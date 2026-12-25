@@ -2,7 +2,9 @@
 
 Câmera Android (Compose + CameraX) para o Redmi Note 13 Pro 4G, com foco em controle manual, Auto IA local, Estúdio de edição e modo Vídeo.
 
-## Versão atual: v1.6.0 (versionCode 8)
+## Versão atual: v1.6.1 (versionCode 9)
+
+Novidades v1.6.1: modularização do ViewModel, análise ao vivo separada, Settings em 4 abas, perfil de cor sRGB/Display P3, galeria e dicas refinadas, assinatura release própria.
 
 Novidades v1.6.0: RAW/DNG real, timelapse 1s/2s/5s, HEVC por transcodificação local, comandos de voz, HDR+/Noite multi-quadro, Estúdio com LUT/curvas/geometria/histórico, galeria interna, onboarding e 35 dicas Pro.
 

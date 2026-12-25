@@ -1,0 +1,467 @@
+package br.com.camera.app.ui
+
+import android.Manifest
+import android.app.Application
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.MediaActionSound
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.PowerManager
+import android.os.StatFs
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.MediaStore
+import android.speech.tts.TextToSpeech
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.CameraSelector
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.viewModelScope
+import br.com.camera.app.processing.ThermalGuard
+import br.com.camera.app.processing.TimelapseEncoder
+import br.com.camera.app.processing.HevcTranscoder
+import br.com.camera.app.model.TimelapseInterval
+import br.com.camera.app.camera.CameraController
+import br.com.camera.app.camera.LevelSensor
+import br.com.camera.app.camera.LevelState
+import br.com.camera.app.camera.SmartCoach
+import br.com.camera.app.data.SettingsStore
+import br.com.camera.app.model.CameraMode
+import br.com.camera.app.model.LongExposureMode
+import br.com.camera.app.model.CameraSettings
+import br.com.camera.app.model.CaptureAspectRatio
+import br.com.camera.app.model.CoachingTip
+import br.com.camera.app.model.DeviceDiagnostics
+import br.com.camera.app.model.EnhancementRecipe
+import br.com.camera.app.model.FlashOption
+import br.com.camera.app.model.GridOverlayType
+import br.com.camera.app.model.LiveAnalysis
+import br.com.camera.app.model.ManualSettings
+import br.com.camera.app.model.PhotoEvaluation
+import br.com.camera.app.model.PhotoPreset
+import br.com.camera.app.model.ProTipItem
+import br.com.camera.app.model.SceneType
+import br.com.camera.app.model.StudioVariation
+import br.com.camera.app.model.TimerOption
+import br.com.camera.app.model.TipSeverity
+import br.com.camera.app.model.VideoCodec
+import br.com.camera.app.model.VideoQuality
+import br.com.camera.app.model.VideoStabilizationMode
+import br.com.camera.app.model.WhiteBalanceMode
+import br.com.camera.app.processing.ImageEnhancer
+import br.com.camera.app.processing.GpsExifWriter
+import br.com.camera.app.processing.GeometryEditor
+import br.com.camera.app.processing.GeometrySpec
+import br.com.camera.app.processing.CollageExporter
+import br.com.camera.app.processing.CubeLut
+import br.com.camera.app.processing.CubeLutParser
+import br.com.camera.app.processing.CubeLutProcessor
+import br.com.camera.app.processing.StudioInspector
+import br.com.camera.app.processing.RgbHistogram
+import br.com.camera.app.processing.HandsFreeClapDetector
+import br.com.camera.app.processing.VoiceCommandListener
+import br.com.camera.app.processing.MultiFrameProcessor
+import br.com.camera.app.processing.RecipeHistory
+import br.com.camera.app.processing.MediaStoreHelper
+import br.com.camera.app.processing.PhotoEvaluator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.roundToInt
+
+    internal fun CameraViewModel.enqueueCapturedFile(savedFile: File, snapshot: CameraUiState, extraFiles: List<File> = emptyList()) {
+        val cur = _state.value
+        if (cur.pendingCaptures >= maxPendingCaptures) {
+            savedFile.delete(); extraFiles.forEach { it.delete() }
+            _state.update { it.copy(isCapturing = false) }
+            showToast("Aguarde as fotos da fila serem otimizadas")
+            return
+        }
+        val sent = captureQueue.trySend(CameraViewModel.PendingCapture(savedFile, snapshot, extraFiles))
+        if (sent.isFailure) {
+            savedFile.delete(); extraFiles.forEach { it.delete() }
+            _state.update { it.copy(isCapturing = false) }
+            showToast("Não foi possível enfileirar a foto")
+            return
+        }
+        _state.update {
+            it.copy(
+                isCapturing = false,
+                isProcessing = true,
+                pendingCaptures = it.pendingCaptures + 1
+            )
+        }
+    }
+
+    internal fun CameraViewModel.finishPendingCapture() {
+        _state.update { s ->
+            val remaining = (s.pendingCaptures - 1).coerceAtLeast(0)
+            s.copy(pendingCaptures = remaining, isProcessing = remaining > 0)
+        }
+    }
+
+    internal fun CameraViewModel.executeCapture() {
+        val ctx = getApplication<Application>()
+        val st = _state.value
+        val tempFile = File(ctx.cacheDir, "raw_capture_${System.currentTimeMillis()}.jpg")
+
+        _state.update {
+            it.copy(
+                isCapturing = true,
+                captureFlashTrigger = it.captureFlashTrigger + 1
+            )
+        }
+        hapticClick()
+        if (st.settings.shutterSound) {
+            runCatching {
+                val player = shutterSoundPlayer ?: MediaActionSound().also {
+                    it.load(MediaActionSound.SHUTTER_CLICK)
+                    shutterSoundPlayer = it
+                }
+                player.play(MediaActionSound.SHUTTER_CLICK)
+            }
+        }
+
+        val wantNight = st.settings.nightMultiFrameEnabled &&
+            (st.selectedPreset == PhotoPreset.CLEAN_NIGHT || st.analysis.scene == SceneType.LOW_LIGHT)
+        val wantHdr = st.settings.hdrPlusEnabled && st.analysis.scene == SceneType.BACKLIGHT
+        val rawRequested = st.settings.rawDngEnabled && st.diagnostics.supportsRawDng && st.mode != CameraMode.VIDEO
+        val extraCount = if ((wantNight || wantHdr) && !st.settings.saveOriginalToo && !rawRequested) 2 else 0
+        if (rawRequested) {
+            val rawFile = File(ctx.cacheDir, "raw_${System.currentTimeMillis()}.dng")
+            cameraController.takePhotoWithRawToFiles(
+                jpegFile = tempFile,
+                rawFile = rawFile,
+                onSaved = { savedFile ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            val savedRaw = MediaStoreHelper.saveRawFileToGallery(
+                                ctx,
+                                rawFile,
+                                "RAW_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.dng"
+                            )
+                            rawFile.delete()
+                            if (savedRaw != null) withContext(Dispatchers.Main) { showToast("RAW/DNG salvo em Pictures/camera/RAW ✓") }
+                        }
+                    }
+                    enqueueCapturedFile(savedFile, st)
+                },
+                onError = { err ->
+                    rawFile.delete()
+                    _state.update { it.copy(isCapturing = false, isProcessing = it.pendingCaptures > 0) }
+                    showToast("Falha no RAW/DNG: ${err.localizedMessage ?: "erro"}")
+                }
+            )
+            return
+        }
+        cameraController.takePhotoToFile(
+            outputFile = tempFile,
+            onSaved = { savedFile ->
+                if (extraCount == 0) {
+                    enqueueCapturedFile(savedFile, st)
+                } else {
+                    val extras = mutableListOf<File>()
+                    fun captureExtra(remaining: Int) {
+                        if (remaining <= 0) {
+                            enqueueCapturedFile(savedFile, st, extras.toList())
+                            return
+                        }
+                        val f = File(ctx.cacheDir, "raw_bracket_${System.currentTimeMillis()}_$remaining.jpg")
+                        cameraController.takePhotoToFile(
+                            outputFile = f,
+                            onSaved = { extras += f; captureExtra(remaining - 1) },
+                            onError = { enqueueCapturedFile(savedFile, st, extras.toList()) }
+                        )
+                    }
+                    captureExtra(extraCount)
+                }
+            },
+            onError = { err ->
+                tempFile.delete()
+                _state.update { it.copy(isCapturing = false, isProcessing = it.pendingCaptures > 0) }
+                showToast("Falha ao capturar: ${err.localizedMessage ?: "erro"}")
+            }
+        )
+    }
+
+    internal suspend fun CameraViewModel.processCapturedFile(tempFile: File, snapshot: CameraUiState, extraFiles: List<File> = emptyList()) {
+            val ctx = getApplication<Application>()
+            try {
+                if (snapshot.settings.saveLocationExif &&
+                    androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    val lm = ctx.getSystemService(android.location.LocationManager::class.java)
+                    val loc = runCatching { lm?.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER) ?: lm?.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER) }.getOrNull()
+                    if (loc != null) GpsExifWriter.write(tempFile, loc.latitude, loc.longitude)
+                }
+                // Save untouched original if user enabled it
+                var originalUri: Uri? = null
+                if (snapshot.settings.saveOriginalToo) {
+                    val origName = MediaStoreHelper.generateFileName("ORIG")
+                    originalUri = MediaStoreHelper.saveJpegFileToGallery(ctx, tempFile, origName)
+                }
+
+                val finalUri: Uri?
+                val finalThumb: Bitmap?
+                var portraitFallbackNoFace = false
+                var appliedPortraitFx = 0
+
+                if (snapshot.settings.smartPostProcess) {
+                    // Decode safely (caps huge unexpected bitmaps to keep Helio G99 super fast & OOM-free)
+                    val decoded = decodeSafeForProcessing(tempFile)
+                    if (decoded != null) {
+                        var oriented = ImageEnhancer.applyExifOrientation(decoded, tempFile.absolutePath)
+                        if (oriented !== decoded) decoded.recycle()
+
+                        // Mirror front camera selfies (spyglass look, like the stock camera app)
+                        if (snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT && snapshot.settings.mirrorFront) {
+                            oriented = ImageEnhancer.mirrorHorizontal(oriented)
+                        }
+
+                        // Auto-Level: straighten horizon at capture using accelerometer roll
+                        if (snapshot.settings.autoLevelCapture && abs(snapshot.level.rollDegrees) >= 2.2f) {
+                            val roll = snapshot.level.rollDegrees.coerceIn(-30f, 30f)
+                            oriented = ImageEnhancer.rotateDegrees(oriented, -roll)
+                        }
+
+                        // Sensor always captures 4:3 high-res; crop to the chosen output frame.
+                        // Front 0.6x wide selfie keeps the full 4:3 sensor width (software wide).
+                        val frontSoftwareWide = snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT &&
+                            snapshot.currentZoom < 0.88f
+                        val skipAspectCrop = frontSoftwareWide &&
+                            snapshot.settings.aspectRatio == CaptureAspectRatio.RATIO_16_9
+                        if (!skipAspectCrop) {
+                            oriented = ImageEnhancer.cropToAspectRatio(oriented, snapshot.settings.aspectRatio)
+                        }
+
+                        if (extraFiles.isNotEmpty()) {
+                            val frames = mutableListOf(oriented)
+                            for (ef in extraFiles) {
+                                runCatching {
+                                    val d = decodeSafeForProcessing(ef) ?: return@runCatching
+                                    var e = ImageEnhancer.applyExifOrientation(d, ef.absolutePath)
+                                    if (e !== d) d.recycle()
+                                    if (snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT && snapshot.settings.mirrorFront) e = ImageEnhancer.mirrorHorizontal(e)
+                                    if (!skipAspectCrop) e = ImageEnhancer.cropToAspectRatio(e, snapshot.settings.aspectRatio)
+                                    if (e.width == oriented.width && e.height == oriented.height) frames += e else e.recycle()
+                                }
+                            }
+                            if (frames.size > 1) {
+                                val nightMode = snapshot.settings.nightMultiFrameEnabled &&
+                                    (snapshot.selectedPreset == PhotoPreset.CLEAN_NIGHT || snapshot.analysis.scene == SceneType.LOW_LIGHT)
+                                val fused = MultiFrameProcessor.fuse(frames, if (nightMode) MultiFrameProcessor.Mode.NIGHT else MultiFrameProcessor.Mode.HDR_PLUS)
+                                if (fused !== oriented) oriented.recycle()
+                                oriented = fused
+                                frames.drop(1).forEach { it.recycle() }
+                            }
+                        }
+
+                        val smartTuning = snapshot.selectedPreset == PhotoPreset.AUTO_AI ||
+                            snapshot.mode != CameraMode.MANUAL
+                        // Analyze the actual captured frame (not the preview stream) so Auto IA
+                        // reacts to the real exposure, colour cast and scene of the saved photo.
+                        val captureAnalysis = if (smartTuning) {
+                            runCatching { ImageEnhancer.analyzeBitmap(oriented) }.getOrNull() ?: snapshot.analysis
+                        } else {
+                            snapshot.analysis
+                        }
+                        val baseRecipe = ImageEnhancer.buildSmartRecipe(
+                            preset = snapshot.selectedPreset,
+                            analysis = captureAnalysis,
+                            enableSmartSceneTuning = smartTuning
+                        )
+                        // Portrait mode: bake adjustable DSLR-like background blur (FX 0..16)
+                        val recipe = if (snapshot.mode == CameraMode.PORTRAIT && snapshot.settings.portraitFx > 0) {
+                            baseRecipe.copy(portraitFx = snapshot.settings.portraitFx)
+                        } else {
+                            baseRecipe
+                        }
+                        portraitFallbackNoFace = false
+                        appliedPortraitFx = recipe.portraitFx
+                        val captureEval = PhotoEvaluator.evaluate(oriented, captureAnalysis)
+                        var enhanced = ImageEnhancer.applyRecipe(
+                            source = oriented,
+                            recipe = recipe,
+                            faceCount = captureAnalysis.faceCount,
+                            onPortraitFallback = { portraitFallbackNoFace = true }
+                        )
+
+                        // Optional Leica/Xiaomi-style signature footer
+                        if (snapshot.settings.signatureStamp) {
+                            enhanced = ImageEnhancer.applySignatureStamp(
+                                bitmap = enhanced,
+                                sourcePath = tempFile.absolutePath,
+                                sceneLabel = captureAnalysis.scene.label
+                            )
+                        }
+
+                        val fileName = MediaStoreHelper.generateFileName(snapshot.selectedPreset.id.uppercase())
+
+
+                        if (snapshot.settings.colorProfile != br.com.camera.app.processing.ColorProfile.SRGB) {
+                            val profiled = br.com.camera.app.processing.ColorProfileApplier.apply(enhanced, snapshot.settings.colorProfile)
+                            if (profiled !== enhanced) { enhanced.recycle(); enhanced = profiled }
+                        }
+
+                        finalUri = MediaStoreHelper.saveBitmapToGallery(
+                            context = ctx,
+                            bitmap = enhanced,
+                            displayName = fileName,
+                            quality = snapshot.settings.jpegQuality,
+                            exifSourcePath = tempFile.absolutePath,
+                            description = "camera | ${snapshot.selectedPreset.label} | ${captureAnalysis.scene.label} | score:${captureEval.score}"
+                        )
+
+                        finalThumb = Bitmap.createScaledBitmap(
+                            enhanced,
+                            180,
+                            ((enhanced.height * 180f) / enhanced.width.coerceAtLeast(1)).roundToInt().coerceAtLeast(1),
+                            true
+                        )
+
+                        // Keep an unprocessed full-res copy so Studio can show an honest
+                        // "Antes" and re-render edits from the real original.
+                        runCatching {
+                            val rawKeep = File(ctx.cacheDir, "last_capture_original.jpg")
+                            FileOutputStream(rawKeep).use { out ->
+                                oriented.compress(Bitmap.CompressFormat.JPEG, 100, out)
+                            }
+                            lastOriginalPath = rawKeep.absolutePath
+                            lastOriginalForUri = finalUri
+                            lastCaptureRecipe = recipe
+                            lastCapturePreset = snapshot.selectedPreset
+                        }
+
+                        if (snapshot.settings.autoOpenStudio && finalUri != null &&
+                            _state.value.pendingCaptures <= 1
+                        ) {
+                            val eval = captureEval
+                            val variations = ImageEnhancer.buildAutoVariations(captureAnalysis, recipe.portraitFx)
+                            val variationThumbs = buildVariationThumbs(oriented, variations, captureAnalysis.faceCount)
+                            _state.update {
+                                it.copy(
+                                    screen = AppScreen.STUDIO,
+                                    studioOriginalBitmap = downscaleForStudio(oriented),
+                                    studioEditedBitmap = downscaleForStudio(enhanced),
+                                    studioRecipe = recipe,
+                                    studioPreset = snapshot.selectedPreset,
+                                    studioEvaluation = eval,
+                                    studioVariations = variations,
+                                    studioVariationThumbs = variationThumbs,
+                                    studioSourceUri = finalUri,
+                                    studioOriginalPath = lastOriginalPath,
+                                    studioAutoSaveUri = finalUri,
+                                    studioSavedFeedback = "Foto salva em Pictures/camera",
+                                    studioSceneLabel = captureAnalysis.scene.label,
+                                    studioScore = eval.score,
+                                    studioFaceCount = captureAnalysis.faceCount
+                                )
+                            }
+                        }
+                        oriented.recycle()
+                        enhanced.recycle()
+                    } else {
+                        finalUri = MediaStoreHelper.saveJpegFileToGallery(ctx, tempFile, MediaStoreHelper.generateFileName())
+                        finalThumb = null
+                        lastOriginalPath = null
+                        lastOriginalForUri = null
+                        lastCaptureRecipe = EnhancementRecipe()
+                        lastCapturePreset = null
+                    }
+                } else {
+                    finalUri = originalUri ?: MediaStoreHelper.saveJpegFileToGallery(
+                        ctx, tempFile, MediaStoreHelper.generateFileName()
+                    )
+                    finalThumb = finalUri?.let { MediaStoreHelper.loadSampledBitmap(ctx, it, 180) }
+                    lastOriginalPath = null
+                    lastOriginalForUri = null
+                    lastCaptureRecipe = EnhancementRecipe()
+                    lastCapturePreset = null
+                }
+
+                withContext(Dispatchers.Main) {
+                    _state.update {
+                        it.copy(
+                            lastThumbUri = finalUri ?: it.lastThumbUri,
+                            lastThumbBitmap = finalThumb ?: it.lastThumbBitmap,
+                            lastThumbIsVideo = false
+                        )
+                    }
+                    if (!snapshot.settings.autoOpenStudio && _state.value.pendingCaptures <= 1) {
+                        if (snapshot.mode == CameraMode.PORTRAIT && appliedPortraitFx > 0 && portraitFallbackNoFace) {
+                            showToast("Retrato salvo, mas sem rosto detectado — fundo não desfocado")
+                        } else {
+                            val extra = if (snapshot.settings.smartPostProcess) " • ${snapshot.selectedPreset.label}" else ""
+                            showToast("Salva em Pictures/camera$extra")
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    showToast("Erro no processamento: ${t.localizedMessage ?: "tente novamente"}")
+                }
+            } finally {
+                tempFile.delete()
+                finishPendingCapture()
+            }
+    }
+
+    internal fun decodeSafeForProcessing(file: File, maxDimension: Int = 4200): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
+
+    internal fun downscaleForStudio(source: Bitmap, maxDim: Int = 1440): Bitmap {
+        val w = source.width
+        val h = source.height
+        val longest = maxOf(w, h)
+        if (longest <= maxDim) return source.copy(Bitmap.Config.ARGB_8888, false)
+        val scale = maxDim.toFloat() / longest
+        return Bitmap.createScaledBitmap(
+            source,
+            (w * scale).roundToInt().coerceAtLeast(1),
+            (h * scale).roundToInt().coerceAtLeast(1),
+            true
+        )
+    }
+
+    // === NAVIGATION ===
