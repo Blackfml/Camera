@@ -97,6 +97,7 @@ import kotlinx.coroutines.launch
     internal fun CameraViewModel.cycleLongExposure() {
         val cur = _state.value
         if (cur.isRecording) { showToast("Pare a gravação primeiro"); return }
+        if (cur.isCapturing) { showToast("Aguarde a captura terminar"); return }
         val modes = LongExposureMode.entries
         val next = modes[(modes.indexOf(cur.longExposureMode) + 1) % modes.size]
         if (next == LongExposureMode.OFF) {

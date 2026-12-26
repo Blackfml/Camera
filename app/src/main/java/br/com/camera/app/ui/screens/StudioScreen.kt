@@ -88,9 +88,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -134,6 +136,7 @@ fun StudioScreen(
     var showInfo by remember { mutableStateOf(false) }
     var previewZoom by remember { mutableFloatStateOf(1f) }
     var previewPan by remember { mutableStateOf(Offset.Zero) }
+    val haptics = LocalHapticFeedback.current
 
     BackHandler(enabled = fullscreenPreview) { fullscreenPreview = false }
 
@@ -150,88 +153,64 @@ fun StudioScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = {
-                        if (fullscreenPreview) fullscreenPreview = false else viewModel.openCameraScreen()
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Voltar",
-                        tint = CameraColors.TextPrimary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                Text(
-                    text = "Estúdio",
-                    color = CameraColors.TextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                HeaderIcon(
-                    icon = Icons.Rounded.PhotoLibrary,
-                    description = "Abrir foto",
-                    tint = CameraColors.TextSecondary
-                ) {
-                    galleryPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                }
-                HeaderIcon(
-                    icon = Icons.Rounded.Straighten,
-                    description = "Endireitar horizonte",
-                    tint = CameraColors.Cyan,
-                    onClick = viewModel::autoLevelStudioPhoto
-                )
-                HeaderIcon(
-                    icon = Icons.Rounded.Rotate90DegreesCcw,
-                    description = "Girar 90°",
-                    tint = CameraColors.TextSecondary,
-                    onClick = viewModel::rotateStudioOriginalClockwise
-                )
-                HeaderIcon(
-                    icon = Icons.Rounded.Collections,
-                    description = "Colagem antes/depois",
-                    tint = CameraColors.Cyan,
-                    onClick = viewModel::shareStudioCollage
-                )
-                HeaderIcon(
-                    icon = Icons.AutoMirrored.Rounded.CompareArrows,
-                    description = "Antes e depois",
-                    tint = if (compareEnabled) CameraColors.Amber else CameraColors.TextSecondary
-                ) { compareEnabled = !compareEnabled }
-                HeaderIcon(
-                    icon = if (fullscreenPreview) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                    description = if (fullscreenPreview) "Sair da tela cheia" else "Tela cheia",
-                    tint = if (fullscreenPreview) CameraColors.Amber else CameraColors.TextPrimary
-                ) { fullscreenPreview = !fullscreenPreview }
-                HeaderIcon(
-                    icon = Icons.Rounded.Info,
-                    description = "Histograma e EXIF",
-                    tint = if (showInfo) CameraColors.Amber else CameraColors.TextSecondary
-                ) { showInfo = !showInfo }
-                HeaderIcon(
-                    icon = Icons.Rounded.Refresh,
-                    description = "Resetar",
-                    tint = CameraColors.TextSecondary,
-                    onClick = viewModel::resetStudioRecipe
-                )
-                HeaderIcon(
-                    icon = Icons.Rounded.Share,
-                    description = "Compartilhar",
+            IconButton(
+                onClick = {
+                    if (fullscreenPreview) fullscreenPreview = false else viewModel.openCameraScreen()
+                },
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Voltar",
                     tint = CameraColors.TextPrimary,
-                    onClick = viewModel::shareStudioPhoto
+                    modifier = Modifier.size(22.dp)
                 )
             }
+            Text(
+                text = "Estúdio",
+                color = CameraColors.TextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            HeaderIcon(
+                icon = if (fullscreenPreview) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                description = if (fullscreenPreview) "Sair da tela cheia" else "Tela cheia",
+                tint = if (fullscreenPreview) CameraColors.Amber else CameraColors.TextPrimary
+            ) { fullscreenPreview = !fullscreenPreview }
+            HeaderIcon(
+                icon = Icons.Rounded.Share,
+                description = "Compartilhar",
+                tint = CameraColors.TextPrimary,
+                onClick = viewModel::shareStudioPhoto
+            )
+        }
+
+        // Scrollable tool strip keeps every action reachable on narrow screens.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StudioToolChip("Foto", Icons.Rounded.PhotoLibrary) {
+                galleryPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }
+            StudioToolChip("Endireitar", Icons.Rounded.Straighten) { viewModel.autoLevelStudioPhoto() }
+            StudioToolChip("Girar", Icons.Rounded.Rotate90DegreesCcw) { viewModel.rotateStudioOriginalClockwise() }
+            StudioToolChip("Colagem", Icons.Rounded.Collections) { viewModel.shareStudioCollage() }
+            StudioToolChip("Antes/depois", Icons.AutoMirrored.Rounded.CompareArrows, selected = compareEnabled) {
+                compareEnabled = !compareEnabled
+            }
+            StudioToolChip("Info", Icons.Rounded.Info, selected = showInfo) { showInfo = !showInfo }
+            StudioToolChip("Resetar", Icons.Rounded.Refresh) { viewModel.resetStudioRecipe() }
         }
 
         // Photo Before/After Interactive Canvas (large, + fullscreen mode)
@@ -252,15 +231,25 @@ fun StudioScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .pointerInput(compareEnabled) {
-                            if (compareEnabled) {
-                                detectHorizontalDragGestures { change, _ ->
-                                    change.consume()
-                                    splitFraction = (change.position.x / size.width.toFloat()).coerceIn(0.05f, 0.95f)
-                                }
-                            } else {
-                                detectTransformGestures { _, pan, zoomChange, _ ->
-                                    previewZoom = (previewZoom * zoomChange).coerceIn(1f, 6f)
-                                    previewPan = if (previewZoom > 1f) previewPan + pan else Offset.Zero
+                            detectTransformGestures { centroid, pan, zoomChange, _ ->
+                                when {
+                                    zoomChange != 1f -> {
+                                        previewZoom = (previewZoom * zoomChange).coerceIn(1f, 6f)
+                                        previewPan = if (previewZoom > 1f) previewPan + pan else Offset.Zero
+                                    }
+                                    previewZoom > 1.01f -> {
+                                        previewPan += pan
+                                    }
+                                    compareEnabled -> {
+                                        val pad = 16.dp.toPx()
+                                        val usable = (size.width - 2f * pad).coerceAtLeast(1f)
+                                        val raw = ((centroid.x - pad) / usable).coerceIn(0.05f, 0.95f)
+                                        val snapped = if (abs(raw - 0.5f) < 0.025f) 0.5f else raw
+                                        if (snapped == 0.5f && abs(splitFraction - 0.5f) >= 0.025f) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        splitFraction = snapped
+                                    }
                                 }
                             }
                         }
@@ -446,7 +435,7 @@ fun StudioScreen(
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (autoAiActive) "Auto IA ✓" else "Auto IA", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("Auto IA", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -793,14 +782,37 @@ private fun HeaderIcon(
 ) {
     IconButton(
         onClick = onClick,
-        modifier = Modifier.size(36.dp)
+        modifier = Modifier.size(44.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = description,
             tint = tint,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(21.dp)
         )
+    }
+}
+
+@Composable
+private fun StudioToolChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) CameraColors.AmberSoft else CameraColors.SurfaceElevated)
+            .border(0.7.dp, if (selected) CameraColors.Amber else CameraColors.GlassBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = if (selected) CameraColors.Amber else CameraColors.TextSecondary, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = if (selected) CameraColors.Amber else CameraColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -1099,15 +1111,16 @@ private fun StudioChoiceChip(
             .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
             .border(0.6.dp, if (selected) CameraColors.Amber else CameraColors.GlassBorder, RoundedCornerShape(8.dp))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-    ) {
+            .height(36.dp)
+            .padding(horizontal = 10.dp)
+    ) { Box(contentAlignment = Alignment.Center) {
         Text(
             text = label,
             color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold
         )
-    }
+    } }
 }
 
 @Composable
@@ -1177,11 +1190,12 @@ private fun StudioSlider(
 ) {
     val denom = if (value < 0f && range.start < 0f) abs(range.start) else range.endInclusive.coerceAtLeast(0.01f)
     val pct = ((value / denom) * 100f).roundToInt().coerceIn(-100, 100)
+    val haptics = LocalHapticFeedback.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(44.dp)
     ) {
         Text(
             text = label,
@@ -1193,7 +1207,14 @@ private fun StudioSlider(
         )
         Slider(
             value = value,
-            onValueChange = onChange,
+            onValueChange = { raw ->
+                val snapZero = range.start < 0f && range.endInclusive > 0f && abs(raw) < 0.012f
+                val next = if (snapZero) 0f else raw
+                if (next == 0f && value != 0f) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onChange(next)
+            },
             valueRange = range,
             steps = steps,
             colors = SliderDefaults.colors(

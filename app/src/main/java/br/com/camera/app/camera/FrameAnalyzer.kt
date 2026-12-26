@@ -51,6 +51,13 @@ class FrameAnalyzer(
             val height = image.height
             val stepX = max(1, width / 40)
             val stepY = max(1, height / 30)
+            val rotation = image.imageInfo.rotationDegrees
+            val sampledCols = (width + stepX - 1) / stepX
+            val sampledRows = (height + stepY - 1) / stepY
+            val maskWidth = if (rotation == 90 || rotation == 270) sampledRows else sampledCols
+            val maskHeight = if (rotation == 90 || rotation == 270) sampledCols else sampledRows
+            val zebraMask = BooleanArray(maskWidth * maskHeight)
+            val peakingMask = BooleanArray(maskWidth * maskHeight)
 
             histogramBins.fill(0)
 
@@ -74,8 +81,6 @@ class FrameAnalyzer(
             var weightX = 0.0
             var weightY = 0.0
             var weightTotal = 0.0
-
-            val rotation = image.imageInfo.rotationDegrees
 
             var row = 0
             while (row < height) {
@@ -153,6 +158,11 @@ class FrameAnalyzer(
                         borderCount++
                     }
 
+                    val maskX = (nx * maskWidth).toInt().coerceIn(0, maskWidth - 1)
+                    val maskY = (ny * maskHeight).toInt().coerceIn(0, maskHeight - 1)
+                    val maskIndex = maskY * maskWidth + maskX
+                    if (yVal >= 246) zebraMask[maskIndex] = true
+
                     if (ny < 0.38f) {
                         upperCount++
                         if (b > r + 14f && b > g - 6f && yVal > 95) {
@@ -167,6 +177,7 @@ class FrameAnalyzer(
                         val grad = abs(yRight - yVal)
                         edgeEnergy += grad
                         edgeSamples++
+                        if (grad >= 24) peakingMask[maskIndex] = true
 
                         // Visual weight centroid (prefers textured/brighter areas)
                         val w = grad + (yVal * 0.08)
@@ -240,7 +251,11 @@ class FrameAnalyzer(
                         balanceX = bx,
                         balanceY = by,
                         scene = scene,
-                        faceCount = faces
+                        faceCount = faces,
+                        maskWidth = maskWidth,
+                        maskHeight = maskHeight,
+                        zebraMask = zebraMask,
+                        peakingMask = peakingMask
                     )
                 )
             }

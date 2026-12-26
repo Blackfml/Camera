@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">camera</string>
-    <string name="shortcut_gallery">Abrir galeria</string>
+    <string name="shortcut_camera">Câmera</string>
+    <string name="shortcut_camera_long">Abrir câmera</string>
+    <string name="shortcut_video">Vídeo</string>
+    <string name="shortcut_video_long">Gravar vídeo</string>
+    <string name="shortcut_gallery">Galeria</string>
+    <string name="shortcut_gallery_long">Abrir galeria</string>
+    <string name="shortcut_studio">Estúdio</string>
+    <string name="shortcut_studio_long">Editar última foto</string>
+    <string name="shortcut_tips">Dicas Pro</string>
+    <string name="shortcut_tips_long">Abrir guia de dicas</string>
 </resources>

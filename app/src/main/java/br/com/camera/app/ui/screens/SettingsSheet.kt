@@ -448,9 +448,9 @@ fun SettingsSheet(
                 DiagRow("Aparelho", "${diagnostics.manufacturer} ${diagnostics.model} (Android ${diagnostics.androidVersion})")
                 DiagRow("Camera2 API", diagnostics.hardwareLevel)
                 DiagRow("Resolução Máx. JPEG", diagnostics.maxJpegResolution)
-                DiagRow("OIS (Estabilização)", if (diagnostics.supportsOis) "Suportado ✓" else "Não reportado")
-                DiagRow("Controle Manual ISO/Vel", if (diagnostics.supportsManualSensor) "Suportado ✓" else "Parcial (EV/WB)")
-                DiagRow("RAW / DNG", if (diagnostics.supportsRawDng) "Suportado ✓" else "Bloqueado pelo fabricante")
+                DiagRow("OIS (Estabilização)", if (diagnostics.supportsOis) "Suportado" else "Não reportado")
+                DiagRow("Controle Manual ISO/Vel", if (diagnostics.supportsManualSensor) "Suportado" else "Parcial (EV/WB)")
+                DiagRow("RAW / DNG", if (diagnostics.supportsRawDng) "Suportado" else "Bloqueado pelo fabricante")
                 DiagRow(
                     "Extensões Xiaomi",
                     buildString {
@@ -491,7 +491,7 @@ fun SettingsSheet(
                             }
                         }
                         clipboard.setText(androidx.compose.ui.text.AnnotatedString(txt))
-                        android.widget.Toast.makeText(context, "Diagnóstico copiado ✓", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(context, "Diagnóstico copiado", android.widget.Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CameraColors.SurfaceElevated, contentColor = CameraColors.Amber),
                     shape = RoundedCornerShape(10.dp),

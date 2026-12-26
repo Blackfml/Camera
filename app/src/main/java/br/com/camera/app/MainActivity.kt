@@ -3,6 +3,7 @@ package br.com.camera.app
 import br.com.camera.app.ui.*
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -10,6 +11,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -62,6 +64,15 @@ import br.com.camera.app.ui.theme.CameraTheme
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        const val ACTION_OPEN_CAMERA = "br.com.camera.app.OPEN_CAMERA"
+        const val ACTION_OPEN_VIDEO = "br.com.camera.app.OPEN_VIDEO"
+        const val ACTION_OPEN_GALLERY = "br.com.camera.app.OPEN_GALLERY"
+        const val ACTION_OPEN_STUDIO = "br.com.camera.app.OPEN_STUDIO"
+        const val ACTION_OPEN_TIPS = "br.com.camera.app.OPEN_TIPS"
+        const val DEEP_LINK_SCHEME = "cameraapp"
+    }
+
     private val viewModel: CameraViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,6 +92,7 @@ class MainActivity : ComponentActivity() {
                         add(Manifest.permission.RECORD_AUDIO)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             add(Manifest.permission.READ_MEDIA_IMAGES)
+                            add(Manifest.permission.READ_MEDIA_VIDEO)
                         } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
                             add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                         } else {
@@ -103,6 +115,11 @@ class MainActivity : ComponentActivity() {
                 ) { results ->
                     hasCameraPermission = results[Manifest.permission.CAMERA] == true ||
                         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                }
+
+                BackHandler(enabled = state.screen != AppScreen.CAMERA || state.showSettingsSheet) {
+                    if (state.showSettingsSheet) viewModel.setSettingsSheetVisible(false)
+                    else viewModel.openCameraScreen()
                 }
 
                 LaunchedEffect(Unit) {
@@ -193,10 +210,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.startSensors()
-        if (intent?.action == "br.com.camera.app.OPEN_GALLERY") {
-            viewModel.openGallery()
-            intent = intent.apply { action = null }
-        }
+        handleLaunchIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
     }
 
     override fun onPause() {
@@ -206,17 +226,50 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        // Volume (+/−) as shutter button
+        val st = viewModel.state.value
+        if (keyCode == KeyEvent.KEYCODE_CAMERA) {
+            if (event.repeatCount == 0) {
+                if (st.screen != AppScreen.CAMERA) viewModel.openCameraScreen()
+                if (viewModel.state.value.isCameraReady) viewModel.onShutterClicked()
+            }
+            return true
+        }
+        // Volume (+/-) as shutter button while the camera is visible and ready.
         return if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            val st = viewModel.state.value
             if (st.screen == AppScreen.CAMERA && st.isCameraReady) {
-                viewModel.onShutterClicked()
+                if (event.repeatCount == 0) viewModel.onShutterClicked()
                 true
             } else {
                 super.onKeyDown(keyCode, event)
             }
         } else {
             super.onKeyDown(keyCode, event)
+        }
+    }
+
+    private fun handleLaunchIntent(launch: Intent?) {
+        if (launch == null) return
+        val route = when (launch.action) {
+            ACTION_OPEN_CAMERA -> "camera"
+            ACTION_OPEN_VIDEO -> "video"
+            ACTION_OPEN_GALLERY -> "gallery"
+            ACTION_OPEN_STUDIO -> "studio"
+            ACTION_OPEN_TIPS -> "tips"
+            Intent.ACTION_VIEW -> launch.data?.takeIf {
+                it.scheme == DEEP_LINK_SCHEME && it.host == "open"
+            }?.pathSegments?.firstOrNull()
+            else -> null
+        } ?: return
+        when (route) {
+            "camera" -> viewModel.openCameraScreen()
+            "video" -> viewModel.openVideoShortcut()
+            "gallery" -> viewModel.openGallery()
+            "studio" -> viewModel.openStudioForLastPhoto()
+            "tips" -> viewModel.openTipsLibrary()
+        }
+        intent = Intent(intent).apply {
+            action = null
+            data = null
         }
     }
 }

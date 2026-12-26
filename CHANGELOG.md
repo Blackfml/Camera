@@ -1,5 +1,35 @@
 # Changelog
 
+## v1.7.0 (versionCode 11)
+
+### Captura e processamento
+- HDR+ com bracketing real de exposição (±1 EV usando o passo de EV informado pela câmera) aplicado antes de cada captura; fusão Mertens com estimativa/compensação de translação entre quadros.
+- Modo Noite também alinha os quadros e reduz ghosting ponderando pixels que diferem do quadro de referência.
+- Light Trails 2s/4s/8s usa o shutter máximo do sensor com ISO mínimo e empilhamento computacional em rajada alinhada (máximo luminoso por pixel, sessão de memória limitada); respeita a duração e encerra com segurança em erro.
+- Contagem de rostos da análise ao vivo passa a alimentar a análise da foto processada; limpeza dos arquivos temporários extras e reciclagem correta de bitmaps intermediários.
+- EXIF deixa de propagar `ColorSpace` divergente ao exportar em Display P3.
+
+### Vídeo e câmera
+- Estabilização por modos OIS+EIS, só OIS, só EIS e desligada; microfone externo roteado com comunicação/sco; trava AE/AF/AWB.
+- Timelapse encerra e codifica ao pausar o app; ThermalGuard monitora a cada 5 s e interrompe 60fps/4K em carga alta com downgrade para 30fps/FHD.
+- Retry único de gravação em erros recuperáveis do encoder/câmera; liberação completa de jobs, áudio e callbacks no `onCleared`.
+- Gesto do visor unificado: pinch zoom, arraste horizontal para trocar modo, toque para focar, toque duplo para trocar lente e toque longo para travar foco sem conflito entre detectores.
+- Coach HUD dispensável, fileira de zoom com valor atual/labels fixos, modo mãos-livres e alvos de toque de 44dp; interface sem emojis.
+
+### Sistema e plataforma
+- Atalhos dinâmicos/estáticos para câmera, vídeo, galeria, estúdio e dicas; deep links `cameraapp://open/...`; `CameraButtonReceiver` para botão físico de câmera; `CameraTileService` com fallback de API para Android 8–13.
+- `onNewIntent`, `BackHandler` e `singleTop`; `READ_MEDIA_VIDEO` em Android 13+; teclas de câmera/volume disparam o shutter sem repetição.
+- Galeria: confirmação antes de excluir, `MediaStore.createDeleteRequest` apenas em API 30+ e exclusão direta em API 26–29, com alvos de toque ampliados e estado vazio ilustrado.
+- Previsão Golden/Blue Hour usa localização do aparelho quando permitida, com timezone local e fallback para São Paulo, atualizada a cada 60 s.
+- Zebra e foco peaking agora usam máscaras espaciais reais do `FrameAnalyzer` (YUV) reposicionadas para o enquadramento FILL_CENTER; preview AGSL ganha fallback em Canvas quando indisponível.
+
+### Dicas e tema
+- Checkpoint persistente de dicas praticadas ("Checklist de prática X de 37") com ação de limpar.
+- Categorias de dicas com ícones vetoriais; tokens de shapes/typography no `CameraTheme`.
+
+### Testes
+- Novos testes JVM para normalização de FPS e recuperação de translação do alinhador de quadros, incluindo cena plana sem deslocamento espúrio.
+
 ## v1.6.2 (versionCode 10)
 
 ### Correções

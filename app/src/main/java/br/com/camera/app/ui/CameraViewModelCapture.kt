@@ -163,6 +163,10 @@ import kotlin.math.roundToInt
             (st.selectedPreset == PhotoPreset.CLEAN_NIGHT || liveAnalysisAtShutter.scene == SceneType.LOW_LIGHT)
         val wantHdr = st.settings.hdrPlusEnabled && liveAnalysisAtShutter.scene == SceneType.BACKLIGHT
         val rawRequested = st.settings.rawDngEnabled && st.diagnostics.supportsRawDng && st.mode != CameraMode.VIDEO
+        if (st.longExposureMode != LongExposureMode.OFF && !rawRequested) {
+            captureLongExposureBurst(st, tempFile, liveAnalysisAtShutter, st.longExposureMode)
+            return
+        }
         val extraCount = if ((wantNight || wantHdr) && !st.settings.saveOriginalToo && !rawRequested) 2 else 0
         if (rawRequested) {
             val rawFile = File(ctx.cacheDir, "raw_${System.currentTimeMillis()}.dng")
@@ -178,7 +182,7 @@ import kotlin.math.roundToInt
                                 "RAW_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.dng"
                             )
                             rawFile.delete()
-                            if (savedRaw != null) withContext(Dispatchers.Main) { showToast("RAW/DNG salvo em Pictures/camera/RAW ✓") }
+                            if (savedRaw != null) withContext(Dispatchers.Main) { showToast("RAW/DNG salvo em Pictures/camera/RAW") }
                         }
                     }
                     enqueueCapturedFile(savedFile, st, liveAnalysis = liveAnalysisAtShutter)
@@ -198,17 +202,41 @@ import kotlin.math.roundToInt
                     enqueueCapturedFile(savedFile, st, liveAnalysis = liveAnalysisAtShutter)
                 } else {
                     val extras = mutableListOf<File>()
+                    // Compute the index offset from the camera's exposure step so the
+                    // highlights/shadows brackets are really ±1 EV on every device.
+                    val useHdrBracket = wantHdr && !wantNight
+                    val evStep = st.manual.evStep.takeIf { it > 0f } ?: (1f / 3f)
+                    val evOffset = (1f / evStep).roundToInt().coerceIn(1, 12)
+                    val bracket = if (useHdrBracket) listOf(-evOffset, evOffset) else listOf(0, 0)
+                    val baseEv = st.manual.evIndex
+                    fun restoreBaseEv() {
+                        cameraController.setExposureCompensationIndex(baseEv)
+                    }
+                    fun finishExtraCapture() {
+                        restoreBaseEv()
+                        enqueueCapturedFile(savedFile, st, extras.toList(), liveAnalysisAtShutter)
+                    }
                     fun captureExtra(remaining: Int) {
                         if (remaining <= 0) {
-                            enqueueCapturedFile(savedFile, st, extras.toList(), liveAnalysisAtShutter)
+                            finishExtraCapture()
                             return
                         }
+                        val index = extraCount - remaining
                         val f = File(ctx.cacheDir, "raw_bracket_${System.currentTimeMillis()}_$remaining.jpg")
-                        cameraController.takePhotoToFile(
-                            outputFile = f,
-                            onSaved = { extras += f; captureExtra(remaining - 1) },
-                            onError = { enqueueCapturedFile(savedFile, st, extras.toList(), liveAnalysisAtShutter) }
-                        )
+                        if (useHdrBracket) {
+                            cameraController.applyExposureCompensationAndCapture(
+                                index = baseEv + bracket.getOrElse(index) { 0 },
+                                outputFile = f,
+                                onSaved = { extras += f; captureExtra(remaining - 1) },
+                                onError = { f.delete(); finishExtraCapture() }
+                            )
+                        } else {
+                            cameraController.takePhotoToFile(
+                                outputFile = f,
+                                onSaved = { extras += f; captureExtra(remaining - 1) },
+                                onError = { f.delete(); finishExtraCapture() }
+                            )
+                        }
                     }
                     captureExtra(extraCount)
                 }
@@ -219,6 +247,46 @@ import kotlin.math.roundToInt
                 showToast("Falha ao capturar: ${err.localizedMessage ?: "erro"}")
             }
         )
+    }
+
+    internal fun CameraViewModel.captureLongExposureBurst(
+        snapshot: CameraUiState,
+        firstFile: File,
+        liveAnalysis: LiveAnalysis,
+        mode: LongExposureMode
+    ) {
+        val ctx = getApplication<Application>()
+        val files = mutableListOf<File>()
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val durationMs = mode.durationSec * 1000L
+        val maxFrames = (mode.durationSec * 2).coerceIn(2, 12)
+        showToast("Capturando ${mode.label} — mantenha o aparelho firme")
+
+        fun finish() {
+            if (files.isEmpty()) {
+                firstFile.delete()
+                _state.update { it.copy(isCapturing = false, isProcessing = it.pendingCaptures > 0) }
+                showToast("Falha na captura de longa exposição")
+                return
+            }
+            enqueueCapturedFile(files.first(), snapshot, files.drop(1), liveAnalysis)
+        }
+
+        fun takeNext() {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+            if (files.size >= maxFrames || (files.isNotEmpty() && elapsed >= durationMs)) {
+                finish()
+                return
+            }
+            val f = if (files.isEmpty()) firstFile
+            else File(ctx.cacheDir, "raw_trail_${System.currentTimeMillis()}_${files.size}.jpg")
+            cameraController.takePhotoToFile(
+                outputFile = f,
+                onSaved = { files += f; takeNext() },
+                onError = { f.delete(); finish() }
+            )
+        }
+        takeNext()
     }
 
     internal suspend fun CameraViewModel.processCapturedFile(
@@ -256,13 +324,17 @@ import kotlin.math.roundToInt
 
                         // Mirror front camera selfies (spyglass look, like the stock camera app)
                         if (snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT && snapshot.settings.mirrorFront) {
+                            val prev = oriented
                             oriented = ImageEnhancer.mirrorHorizontal(oriented)
+                            if (oriented !== prev) prev.recycle()
                         }
 
                         // Auto-Level: straighten horizon at capture using accelerometer roll
                         if (snapshot.settings.autoLevelCapture && abs(snapshot.level.rollDegrees) >= 2.2f) {
                             val roll = snapshot.level.rollDegrees.coerceIn(-30f, 30f)
+                            val prev = oriented
                             oriented = ImageEnhancer.rotateDegrees(oriented, -roll)
+                            if (oriented !== prev) prev.recycle()
                         }
 
                         // Sensor always captures 4:3 high-res; crop to the chosen output frame.
@@ -272,28 +344,56 @@ import kotlin.math.roundToInt
                         val skipAspectCrop = frontSoftwareWide &&
                             snapshot.settings.aspectRatio == CaptureAspectRatio.RATIO_16_9
                         if (!skipAspectCrop) {
+                            val prev = oriented
                             oriented = ImageEnhancer.cropToAspectRatio(oriented, snapshot.settings.aspectRatio)
+                            if (oriented !== prev) prev.recycle()
                         }
 
-                        if (extraFiles.isNotEmpty()) {
-                            val frames = mutableListOf(oriented)
-                            for (ef in extraFiles) {
-                                runCatching {
-                                    val d = decodeSafeForProcessing(ef) ?: return@runCatching
-                                    var e = ImageEnhancer.applyExifOrientation(d, ef.absolutePath)
-                                    if (e !== d) d.recycle()
-                                    if (snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT && snapshot.settings.mirrorFront) e = ImageEnhancer.mirrorHorizontal(e)
-                                    if (!skipAspectCrop) e = ImageEnhancer.cropToAspectRatio(e, snapshot.settings.aspectRatio)
-                                    if (e.width == oriented.width && e.height == oriented.height) frames += e else e.recycle()
-                                }
+                        fun decodeAlignedExtra(ef: File): Bitmap? = runCatching {
+                            val d = decodeSafeForProcessing(ef) ?: return@runCatching null
+                            var e = ImageEnhancer.applyExifOrientation(d, ef.absolutePath)
+                            if (e !== d) d.recycle()
+                            if (snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT && snapshot.settings.mirrorFront) {
+                                val prev = e
+                                e = ImageEnhancer.mirrorHorizontal(e)
+                                if (e !== prev) prev.recycle()
                             }
-                            if (frames.size > 1) {
-                                val nightMode = snapshot.settings.nightMultiFrameEnabled &&
-                                    (snapshot.selectedPreset == PhotoPreset.CLEAN_NIGHT || liveAnalysis.scene == SceneType.LOW_LIGHT)
-                                val fused = MultiFrameProcessor.fuse(frames, if (nightMode) MultiFrameProcessor.Mode.NIGHT else MultiFrameProcessor.Mode.HDR_PLUS)
-                                if (fused !== oriented) oriented.recycle()
-                                oriented = fused
-                                frames.drop(1).forEach { it.recycle() }
+                            if (!skipAspectCrop) {
+                                val prev = e
+                                e = ImageEnhancer.cropToAspectRatio(e, snapshot.settings.aspectRatio)
+                                if (e !== prev) prev.recycle()
+                            }
+                            if (e.width == oriented.width && e.height == oriented.height) e else {
+                                e.recycle(); null
+                            }
+                        }.getOrNull()
+
+                        if (extraFiles.isNotEmpty()) {
+                            if (snapshot.longExposureMode != LongExposureMode.OFF) {
+                                val session = MultiFrameProcessor.LightTrailSession(oriented)
+                                for (ef in extraFiles) {
+                                    val e = decodeAlignedExtra(ef) ?: continue
+                                    runCatching { session.add(e) }
+                                    e.recycle()
+                                }
+                            } else {
+                                val frames = mutableListOf(oriented)
+                                for (ef in extraFiles) {
+                                    val e = decodeAlignedExtra(ef) ?: continue
+                                    frames += e
+                                }
+                                if (frames.size > 1) {
+                                    val nightMode = snapshot.settings.nightMultiFrameEnabled &&
+                                        (snapshot.selectedPreset == PhotoPreset.CLEAN_NIGHT || liveAnalysis.scene == SceneType.LOW_LIGHT)
+                                    val fused = runCatching {
+                                        MultiFrameProcessor.fuse(frames, if (nightMode) MultiFrameProcessor.Mode.NIGHT else MultiFrameProcessor.Mode.HDR_PLUS)
+                                    }.getOrNull()
+                                    if (fused != null && fused !== oriented) {
+                                        oriented.recycle()
+                                        oriented = fused
+                                    }
+                                    frames.drop(1).forEach { it.recycle() }
+                                }
                             }
                         }
 
@@ -302,7 +402,7 @@ import kotlin.math.roundToInt
                         // Analyze the actual captured frame (not the preview stream) so Auto IA
                         // reacts to the real exposure, colour cast and scene of the saved photo.
                         val captureAnalysis = if (smartTuning) {
-                            runCatching { ImageEnhancer.analyzeBitmap(oriented) }.getOrNull() ?: liveAnalysis
+                            runCatching { ImageEnhancer.analyzeBitmap(oriented, liveAnalysis.faceCount) }.getOrNull() ?: liveAnalysis
                         } else {
                             liveAnalysis
                         }
@@ -443,6 +543,7 @@ import kotlin.math.roundToInt
                 }
             } finally {
                 tempFile.delete()
+                extraFiles.forEach { it.delete() }
                 finishPendingCapture()
             }
     }

@@ -1,5 +1,6 @@
 package br.com.camera.app.ui.screens
 
+import android.os.SystemClock
 import br.com.camera.app.ui.*
 
 import androidx.camera.view.PreviewView
@@ -17,10 +18,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -84,23 +87,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.viewinterop.AndroidView
 import br.com.camera.app.model.CameraMode
 import br.com.camera.app.model.FlashOption
 import br.com.camera.app.model.GridOverlayType
 import br.com.camera.app.model.PhotoPreset
 import br.com.camera.app.model.SceneType
+import br.com.camera.app.model.VideoStabilizationMode
 import br.com.camera.app.ui.CameraUiState
 import br.com.camera.app.ui.CameraViewModel
 import br.com.camera.app.ui.components.ZebraPeakingOverlay
 import br.com.camera.app.ui.components.AgslPreviewOverlay
 import br.com.camera.app.processing.SunLightPredictor
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import br.com.camera.app.ui.components.CoachHud
 import br.com.camera.app.ui.components.CompositionGridOverlay
 import br.com.camera.app.ui.components.FocusEvSlider
@@ -113,8 +118,11 @@ import br.com.camera.app.ui.components.MiniHistogram
 import br.com.camera.app.ui.components.PresetCarouselBar
 import br.com.camera.app.ui.components.ProControlsBar
 import br.com.camera.app.ui.theme.CameraColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -124,7 +132,18 @@ fun CameraScreen(
 ) {
     val liveAnalysis by viewModel.liveAnalysis.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var sunPrediction by remember { mutableStateOf(SunLightPredictor.predictForDevice(context)) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            sunPrediction = withContext(Dispatchers.IO) {
+                SunLightPredictor.predictForDevice(context.applicationContext)
+            }
+            delay(60_000L)
+        }
+    }
 
     var focusPoint by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var focusVisible by remember { mutableStateOf(false) }
@@ -160,44 +179,73 @@ fun CameraScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(state.minZoom, state.maxZoom) {
-                    detectTransformGestures { _, _, zoom, _ ->
-                        if (zoom != 1f) {
-                            viewModel.setZoom(state.currentZoom * zoom)
+                .pointerInput(state.mode, state.minZoom, state.maxZoom) {
+                    val swipeThreshold = 64.dp.toPx()
+                    val tapSlop = viewConfiguration.touchSlop
+                    val doubleTapSlop = 80.dp.toPx()
+                    var lastTapAt = 0L
+                    var lastTapPos = Offset.Zero
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startTime = SystemClock.uptimeMillis()
+                        var lastX = down.position.x
+                        var lastY = down.position.y
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var multiTouch = false
+                        var zoomed = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (event.changes.size > 1 || pressedCount > 1) multiTouch = true
+                            if (multiTouch) {
+                                val zoom = event.calculateZoom()
+                                if (zoom > 0f && zoom != 1f) {
+                                    val live = viewModel.state.value
+                                    viewModel.setZoom(live.currentZoom * zoom)
+                                    zoomed = true
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } else {
+                                val change = event.changes.firstOrNull() ?: break
+                                totalDx += change.position.x - lastX
+                                totalDy += change.position.y - lastY
+                                lastX = change.position.x
+                                lastY = change.position.y
+                                if (abs(totalDx) > tapSlop || abs(totalDy) > tapSlop) change.consume()
+                            }
+                            if (event.changes.none { it.pressed }) break
                         }
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { offset ->
-                            focusPoint = offset.x to offset.y
-                            focusVisible = true
-                            viewModel.tapToFocus(offset.x, offset.y, lock = false)
-                        },
-                        onDoubleTap = { viewModel.switchLens() },
-                        onLongPress = { offset ->
-                            focusPoint = offset.x to offset.y
-                            focusVisible = true
-                            viewModel.tapToFocus(offset.x, offset.y, lock = true)
-                        }
-                    )
-                }
-                .pointerInput(state.mode) {
-                    var totalDx = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { totalDx = 0f },
-                        onDragEnd = {
-                            if (totalDx > 140f || totalDx < -140f) {
+                        if (!multiTouch && !zoomed) {
+                            val duration = SystemClock.uptimeMillis() - startTime
+                            val moved = abs(totalDx) > tapSlop || abs(totalDy) > tapSlop
+                            if (!moved) {
+                                val now = SystemClock.uptimeMillis()
+                                val isDouble = now - lastTapAt <= 300L &&
+                                    (down.position - lastTapPos).getDistance() < doubleTapSlop
+                                if (duration >= 550L) {
+                                    focusPoint = down.position.x to down.position.y
+                                    focusVisible = true
+                                    viewModel.tapToFocus(down.position.x, down.position.y, lock = true)
+                                    lastTapAt = 0L
+                                } else if (isDouble) {
+                                    viewModel.switchLens()
+                                    lastTapAt = 0L
+                                } else {
+                                    focusPoint = down.position.x to down.position.y
+                                    focusVisible = true
+                                    viewModel.tapToFocus(down.position.x, down.position.y, lock = false)
+                                    lastTapAt = now
+                                    lastTapPos = down.position
+                                }
+                            } else if (abs(totalDx) >= swipeThreshold && abs(totalDx) > abs(totalDy) * 1.5f) {
                                 val modes = CameraMode.entries
                                 val dir = if (totalDx < 0) 1 else modes.lastIndex
                                 viewModel.setMode(modes[(state.mode.ordinal + dir).mod(Math.max(1, modes.size))])
+                                lastTapAt = 0L
                             }
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            totalDx += dragAmount
-                            change.consume()
                         }
-                    )
+                    }
                 }
         ) {
             val frontSoftwareWide = state.lensFacing == androidx.camera.core.CameraSelector.LENS_FACING_FRONT &&
@@ -226,13 +274,13 @@ fun CameraScreen(
             CompositionGridOverlay(gridType = state.settings.gridOverlay)
 
             if (!isVideoMode) {
-                val sun = remember { SunLightPredictor.predict(System.currentTimeMillis()) }
+                val sun = sunPrediction
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
                         .padding(top = 64.dp, end = 12.dp)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(50))
                         .background(if (sun.isGoldenNow) CameraColors.AmberSoft else CameraColors.GlassPill)
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
@@ -334,13 +382,14 @@ fun CameraScreen(
                             .align(Alignment.TopCenter)
                             .padding(top = 8.dp)
                     )
-                } else if (state.settings.coachingEnabled) {
+                } else if (state.settings.coachingEnabled && !state.coachHudDismissed) {
                     // Smart Coaching Pill & Expandable Mentor Card
                     CoachHud(
                         scene = liveAnalysis.scene,
                         tip = state.currentTip,
                         expanded = state.showCoachExpanded,
                         onToggleExpand = viewModel::toggleCoachExpanded,
+                        onDismiss = viewModel::dismissCoachHud,
                         onApplyAction = viewModel::applyCoachingTipAction,
                         onOpenFullGuide = viewModel::openTipsLibrary,
                         modifier = Modifier
@@ -405,7 +454,7 @@ fun CameraScreen(
                     val evLabel = if (state.manual.evIndex != 0) {
                         String.format(" · %+.1f EV", state.manual.evIndex * state.manual.evStep)
                     } else ""
-                    val lockLabel = if (state.aeAfLocked) " · AE/AF 🔒" else ""
+                    val lockLabel = if (state.aeAfLocked) " · AE/AF TRAV." else ""
                     Text(
                         text = "${state.videoQuality.shortLabel} · ${state.videoFps}fps$evLabel$lockLabel",
                         color = if (state.isRecording) videoAccent else CameraColors.TextPrimary,
@@ -550,9 +599,10 @@ fun CameraScreen(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
+                                .heightIn(min = 44.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { viewModel.setMode(mode) }
-                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                                .padding(horizontal = 9.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = mode.label,
@@ -604,14 +654,14 @@ fun CameraScreen(
                             )
                             MiniToolButton(
                                 icon = Icons.Rounded.Timelapse,
-                                label = if (state.timelapseInterval == br.com.camera.app.model.TimelapseInterval.OFF) "Timelapse" else "⏱ ${state.timelapseInterval.label}",
+                                label = if (state.timelapseInterval == br.com.camera.app.model.TimelapseInterval.OFF) "Timelapse" else "TL ${state.timelapseInterval.label}",
                                 active = state.timelapseInterval != br.com.camera.app.model.TimelapseInterval.OFF,
                                 onClick = viewModel::cycleTimelapseInterval
                             )
                             MiniToolButton(
                                 icon = Icons.Rounded.CenterFocusStrong,
                                 label = state.videoStabilization.label,
-                                active = state.videoStabilization == br.com.camera.app.model.VideoStabilizationMode.OIS_EIS,
+                                active = state.videoStabilization != VideoStabilizationMode.OFF,
                                 onClick = viewModel::cycleVideoStabilization
                             )
                             MiniToolButton(
@@ -681,7 +731,10 @@ fun CameraScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 32.dp),
+                        .padding(
+                            start = if (state.settings.oneHandMode) 112.dp else 32.dp,
+                            end = if (state.settings.oneHandMode) 10.dp else 32.dp
+                        ),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1133,7 +1186,7 @@ private fun RecordingPill(
         if (thermalWarning != null) {
             Spacer(Modifier.width(7.dp))
             Text(
-                text = "🌡 30fps",
+                text = "TÉRMICO",
                 color = CameraColors.Amber,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
@@ -1181,23 +1234,28 @@ private fun ZoomPillsRow(
             .clip(RoundedCornerShape(50))
             .background(CameraColors.GlassPill)
             .border(0.6.dp, CameraColors.GlassBorder, RoundedCornerShape(50))
-            .padding(horizontal = 4.dp, vertical = 3.dp),
+            .padding(horizontal = 6.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Text(
+            text = String.format(Locale.US, "%.1f×", currentZoom),
+            color = CameraColors.Amber,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            modifier = Modifier.padding(horizontal = 6.dp)
+        )
         stops.forEach { stop ->
-            val selected = kotlin.math.abs(currentZoom - stop) < 0.25f ||
-                (stop == 0.6f && currentZoom < 0.85f)
+            val selected = if (stop == 0.6f) currentZoom < 0.85f
+                else kotlin.math.abs(currentZoom - stop) < 0.15f
             val label = when {
-                selected -> if (currentZoom < 0.99f) String.format("%.1f×", currentZoom)
-                else if (kotlin.math.abs(currentZoom - kotlin.math.round(currentZoom)) < 0.08f) "${currentZoom.toInt()}×"
-                else String.format("%.1f×", currentZoom)
                 stop < 1f -> "0.6"
-                else -> "${stop.toInt()}"
+                else -> stop.toInt().toString()
             }
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(if (selected) CameraColors.Amber else Color.Transparent)
                     .clickable { onSelectZoom(stop) },
@@ -1207,7 +1265,8 @@ private fun ZoomPillsRow(
                     text = label,
                     color = if (selected) Color(0xFF140D00) else Color.White,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
                 )
             }
         }
@@ -1224,6 +1283,7 @@ private fun MiniToolButton(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(50))
             .background(if (active) CameraColors.AmberSoft else CameraColors.SurfaceDark)
             .border(
@@ -1232,7 +1292,7 @@ private fun MiniToolButton(
                 RoundedCornerShape(50)
             )
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Icon(
             imageVector = icon,

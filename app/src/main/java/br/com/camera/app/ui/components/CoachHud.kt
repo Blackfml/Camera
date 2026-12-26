@@ -50,6 +50,7 @@ fun CoachHud(
     tip: CoachingTip,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
+    onDismiss: () -> Unit,
     onApplyAction: (CoachingTip) -> Unit,
     onOpenFullGuide: () -> Unit,
     modifier: Modifier = Modifier
@@ -139,7 +140,7 @@ fun CoachHud(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "${scene.emoji} ${scene.label}",
+                            text = scene.label,
                             color = dotColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -147,14 +148,14 @@ fun CoachHud(
                     }
 
                     IconButton(
-                        onClick = onToggleExpand,
-                        modifier = Modifier.size(28.dp)
+                        onClick = onDismiss,
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Close,
-                            contentDescription = "Fechar",
+                            contentDescription = "Dispensar dica",
                             tint = CameraColors.TextSecondary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

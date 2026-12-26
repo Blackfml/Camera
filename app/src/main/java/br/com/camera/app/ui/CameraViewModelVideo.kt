@@ -8,8 +8,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaRecorder
 import android.media.MediaActionSound
 import android.net.Uri
 import android.os.Build
@@ -201,10 +203,19 @@ import kotlin.math.roundToInt
         val cur = _state.value
         val lock = !cur.aeAfLocked
         if (lock) {
+            val pv = activePreviewView
+            if (pv == null || !cur.isCameraReady || pv.width <= 0 || pv.height <= 0) {
+                showToast("Câmera ainda não está pronta para travar AE/AF")
+                return
+            }
+            // CameraX locks AF, AE and AWB on the metering point until explicitly cancelled.
+            cameraController.tapToFocus(pv, pv.width / 2f, pv.height / 2f, lockFocus = true)
+        } else {
             cameraController.cancelFocusLock()
         }
         _state.update { it.copy(aeAfLocked = lock, manual = it.manual.copy(focusLocked = lock)) }
-        showToast(if (lock) "AE/AF travados" else "AE/AF automáticos")
+        hapticTick()
+        showToast(if (lock) "AE/AF/AWB travados no centro" else "AE/AF automáticos")
     }
 
     internal fun CameraViewModel.captureVideoSnapshot() {
@@ -256,6 +267,33 @@ import kotlin.math.roundToInt
         }
     }
 
+    internal fun CameraViewModel.registerAudioDeviceMonitor() {
+        if (externalMicCallback != null) return
+        runCatching {
+            val am = getApplication<Application>().getSystemService(AudioManager::class.java) ?: return
+            val callback = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    detectExternalMic()
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    detectExternalMic()
+                }
+            }
+            am.registerAudioDeviceCallback(callback, null)
+            externalMicCallback = callback
+        }
+    }
+
+    internal fun CameraViewModel.unregisterAudioDeviceMonitor() {
+        val callback = externalMicCallback ?: return
+        externalMicCallback = null
+        runCatching {
+            getApplication<Application>().getSystemService(AudioManager::class.java)
+                ?.unregisterAudioDeviceCallback(callback)
+        }
+    }
+
     internal fun CameraViewModel.detectExternalMic() {
         runCatching {
             val am = getApplication<Application>().getSystemService(AudioManager::class.java)
@@ -266,7 +304,115 @@ import kotlin.math.roundToInt
                     d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && d.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
             }
-            _state.update { it.copy(externalMicName = external?.productName?.toString()?.takeIf { n -> n.isNotBlank() }) }
+            externalMicDevice = external
+            val wasBluetooth = externalMicIsBluetooth
+            val isBluetooth = external != null && (
+                external.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        external.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                )
+            externalMicIsBluetooth = isBluetooth
+            val name = external?.productName?.toString()?.takeIf { it.isNotBlank() }
+            if (_state.value.externalMicName != name) {
+                _state.update { it.copy(externalMicName = name) }
+            }
+            // Recorder audio source is fixed at bind time. Rebind video only when the
+            // external input class changed between Bluetooth SCO and wired/USB/default.
+            if (wasBluetooth != isBluetooth) {
+                val st = _state.value
+                if (st.mode == CameraMode.VIDEO && !st.isRecording && !st.isCapturing && activePreviewView != null) {
+                    rebindCamera()
+                }
+            }
+        }
+    }
+
+    internal fun CameraViewModel.configureExternalMicRoute() {
+        if (!externalMicIsBluetooth) return
+        runCatching {
+            val am = getApplication<Application>().getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val device = externalMicDevice ?: return
+                if (am.setCommunicationDevice(device)) externalMicRouteActive = true
+            } else {
+                @Suppress("DEPRECATION")
+                am.startBluetoothSco()
+                externalMicRouteActive = true
+            }
+        }
+    }
+
+    internal fun CameraViewModel.releaseExternalMicRoute() {
+        if (!externalMicRouteActive) return
+        externalMicRouteActive = false
+        runCatching {
+            val am = getApplication<Application>().getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                am.stopBluetoothSco()
+            }
+        }
+    }
+
+    private fun CameraViewModel.isHighThermalLoad(st: CameraUiState): Boolean =
+        st.mode == CameraMode.VIDEO && (st.videoFps >= 60 || st.videoQuality == VideoQuality.UHD)
+
+    internal fun CameraViewModel.beginThermalMonitoring() {
+        thermalMonitorJob?.cancel()
+        thermalMonitorJob = viewModelScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                delay(5000L)
+                val st = _state.value
+                if (!st.isRecording && !st.isTimelapseEncoding) break
+                val pm = getApplication<Application>().getSystemService(PowerManager::class.java)
+                val status = ThermalGuard.status(pm)
+                val warning = ThermalGuard.message(status)
+                if (!ThermalGuard.allowsHighLoad(status)) {
+                    if (warning != null && warning != lastThermalWarning) {
+                        lastThermalWarning = warning
+                        _state.update { it.copy(thermalWarning = warning) }
+                        withContext(Dispatchers.Main) { showToast(warning) }
+                    }
+                    if (st.isRecording && !st.isTimelapseActive && !st.isRecordingPaused &&
+                        isHighThermalLoad(st)
+                    ) {
+                        // Stop the current clip safely and downgrade after Finalize.
+                        pendingThermalDowngrade = true
+                        videoStopRequested = true
+                        withContext(Dispatchers.Main) { cameraController.stopRecording() }
+                    }
+                } else if (st.thermalWarning != null) {
+                    lastThermalWarning = null
+                    _state.update { it.copy(thermalWarning = null) }
+                }
+            }
+        }
+    }
+
+    internal fun CameraViewModel.applyPendingThermalDowngradeIfNeeded() {
+        if (!pendingThermalDowngrade) return
+        pendingThermalDowngrade = false
+        val st = _state.value
+        val newFps = if (st.videoFps >= 60) 30 else st.videoFps
+        val newQuality = if (st.videoQuality == VideoQuality.UHD) VideoQuality.FHD else st.videoQuality
+        if (newFps == st.videoFps && newQuality == st.videoQuality) return
+        val updated = st.settings.copy(videoFps = newFps)
+        _state.update {
+            it.copy(
+                videoFps = newFps,
+                videoQuality = newQuality,
+                settings = updated,
+                thermalWarning = ThermalGuard.message(ThermalGuard.LEVEL_MODERATE)
+            )
+        }
+        viewModelScope.launch { settingsStore.update(updated) }
+        showToast("Proteção térmica: vídeo ajustado para ${newQuality.shortLabel} @ ${newFps} fps")
+        if (_state.value.mode == CameraMode.VIDEO && _state.value.screen == AppScreen.CAMERA &&
+            _state.value.isCameraReady && !_state.value.isRecording
+        ) {
+            rebindCamera()
         }
     }
 
@@ -349,6 +495,7 @@ import kotlin.math.roundToInt
                 if (spent < intervalMs) delay(intervalMs - spent)
             }
         }
+        beginThermalMonitoring()
         showToast("Timelapse iniciado (${st.timelapseInterval.label}) — toque para parar")
         updateHandsFree()
         hapticTick()
@@ -389,17 +536,34 @@ import kotlin.math.roundToInt
             }
             dir.deleteRecursively(); timelapseFramesDir = null
             withContext(Dispatchers.Main) {
+                thermalMonitorJob?.cancel()
+                thermalMonitorJob = null
                 _state.update { it.copy(isTimelapseEncoding = false, recordingDurationMs = 0L) }
-                showToast(if (ok) "Timelapse salvo em Movies/camera ✓ (${frames.size} quadros)" else "Falha ao codificar timelapse")
+                showToast(if (ok) "Timelapse salvo em Movies/camera (${frames.size} quadros)" else "Falha ao codificar timelapse")
                 if (ok) hapticTick()
             }
         }
     }
 
     internal fun CameraViewModel.startVideoRecording() {
+        startVideoRecordingInternal(isRetry = false)
+    }
+
+    internal fun CameraViewModel.stopVideoRecording() {
+        videoStopRequested = true
+        cameraController.stopRecording()
+    }
+
+    internal fun CameraViewModel.startVideoRecordingInternal(isRetry: Boolean) {
         val ctx = getApplication<Application>()
         val st = _state.value
-        if (st.mode != CameraMode.VIDEO || st.isRecording) return
+        if (st.mode != CameraMode.VIDEO || st.isRecording || st.isCapturing) return
+        videoStopRequested = false
+        if (!isRetry) {
+            videoRetryJob?.cancel()
+            videoRetryAttempt = 0
+            pendingThermalDowngrade = false
+        }
 
         // Refuse to start when storage is nearly full (avoids a truncated MP4).
         val freeBytes = runCatching {
@@ -416,18 +580,21 @@ import kotlin.math.roundToInt
         ) == PackageManager.PERMISSION_GRANTED
         val withAudio = micPermission && !st.settings.videoMuted
 
-        // Thermal guard: when the SoC is already warm, do not start a 60fps encode.
+        // Thermal guard: when the SoC is already warm, do not start a 60fps/4K encode.
         val thermal = ThermalGuard.status(runCatching { ctx.getSystemService(PowerManager::class.java) }.getOrNull())
         if (!ThermalGuard.allowsHighLoad(thermal)) {
-            _state.update { it.copy(thermalWarning = ThermalGuard.message(thermal) ?: "Aparelho aquecido: prefira 30fps") }
-            if (st.videoFps >= 60) {
-                showToast("Aparelho aquecido: mude para 30fps antes de gravar")
+            val warning = ThermalGuard.message(thermal) ?: "Aparelho aquecido: prefira 30fps"
+            _state.update { it.copy(thermalWarning = warning) }
+            if (isHighThermalLoad(st)) {
+                showToast("Aparelho aquecido: use 30fps/FHD antes de gravar")
                 return
             }
         } else {
+            lastThermalWarning = null
             _state.update { it.copy(thermalWarning = null) }
         }
         detectExternalMic()
+        configureExternalMicRoute()
 
         val contentValues = ContentValues().apply {
             val name = "VID_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4"
@@ -458,13 +625,17 @@ import kotlin.math.roundToInt
                     recordingDurationMs = 0L
                 )
             }
+            beginThermalMonitoring()
             hapticClick()
-            if (!withAudio && !st.settings.videoMuted) {
+            if (isRetry) {
+                showToast("Gravação reiniciada após falha")
+            } else if (!withAudio && !st.settings.videoMuted) {
                 showToast("Gravando sem áudio (permissão de microfone negada)")
             } else if (withAudio && _state.value.externalMicName != null) {
                 showToast("Microfone externo: ${_state.value.externalMicName}")
             }
         } else {
+            releaseExternalMicRoute()
             showToast("Não foi possível iniciar a gravação")
         }
     }
@@ -501,6 +672,11 @@ import kotlin.math.roundToInt
                 _state.update { it.copy(isRecordingPaused = false) }
             }
             is VideoRecordEvent.Finalize -> {
+                val stopRequested = videoStopRequested
+                videoStopRequested = false
+                thermalMonitorJob?.cancel()
+                thermalMonitorJob = null
+                releaseExternalMicRoute()
                 _state.update {
                     it.copy(
                         isRecording = false,
@@ -511,15 +687,41 @@ import kotlin.math.roundToInt
                     )
                 }
                 if (event.hasError()) {
+                    val retryable = event.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE ||
+                        event.error == VideoRecordEvent.Finalize.ERROR_ENCODING_FAILED ||
+                        event.error == VideoRecordEvent.Finalize.ERROR_RECORDER_ERROR ||
+                        event.error == VideoRecordEvent.Finalize.ERROR_UNKNOWN
+                    if (!stopRequested && retryable && videoRetryAttempt < 1) {
+                        videoRetryAttempt++
+                        showToast("Falha na gravação; tentando novamente…")
+                        videoRetryJob?.cancel()
+                        videoRetryJob = viewModelScope.launch {
+                            delay(900L)
+                            val cur = _state.value
+                            if (cur.mode == CameraMode.VIDEO && cur.screen == AppScreen.CAMERA &&
+                                !cur.isRecording && !cur.isCapturing && !cur.isTimelapseActive
+                            ) {
+                                startVideoRecordingInternal(isRetry = true)
+                            }
+                        }
+                        return
+                    }
+                    videoRetryAttempt = 0
+                    applyPendingThermalDowngradeIfNeeded()
                     val msg = when (event.error) {
                         VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE -> "Sem espaço para gravar o vídeo"
                         VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED -> "Limite de tamanho do vídeo atingido"
                         VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA -> "Gravação cancelada"
                         VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> "Gravação interrompida"
+                        VideoRecordEvent.Finalize.ERROR_ENCODING_FAILED -> "Falha ao codificar o vídeo"
+                        VideoRecordEvent.Finalize.ERROR_RECORDER_ERROR -> "Erro do gravador de vídeo"
+                        VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED -> "Limite de duração do vídeo atingido"
                         else -> "Erro ao gravar vídeo (${event.error})"
                     }
                     showToast(msg)
                 } else {
+                    videoRetryAttempt = 0
+                    applyPendingThermalDowngradeIfNeeded()
                     val uri = event.outputResults.outputUri
                     if (uri != Uri.EMPTY) {
                         val useHevc = _state.value.videoCodec == VideoCodec.HEVC && cameraController.isHevcEncoderAvailable()
@@ -535,9 +737,8 @@ import kotlin.math.roundToInt
                                     )
                                 }.getOrNull()
                                 if (converted != null) {
-                                    // Re-run encoding off the main thread is unnecessary: method does the heavy work.
                                     runCatching { getApplication<Application>().contentResolver.delete(uri, null, null) }
-                                    withContext(Dispatchers.Main) { showToast("Vídeo HEVC salvo em Movies/camera ✓") }
+                                    withContext(Dispatchers.Main) { showToast("Vídeo HEVC salvo em Movies/camera") }
                                     converted
                                 } else {
                                     withContext(Dispatchers.Main) { showToast("Conversão HEVC falhou; mantido H.264") }

@@ -8,8 +8,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaRecorder
 import android.media.MediaActionSound
 import android.net.Uri
 import android.os.Build
@@ -146,6 +148,7 @@ data class CameraUiState(
     val showProSliders: Boolean = false,
     val showPresetStrip: Boolean = false,
     val showCoachExpanded: Boolean = false,
+    val coachHudDismissed: Boolean = false,
     val showSettingsSheet: Boolean = false,
     val isoRange: IntRange = 100..3200,
     val shutterRangeNs: LongRange = 1_000_000L..250_000_000L,
@@ -187,6 +190,8 @@ data class CameraUiState(
     val studioCropRatio: Float? = null,
     val studioKeystone: Float = 0f,
     val studioMirror: Boolean = false,
+    val studioQuarterTurns: Int = 0,
+    val studioStraightenDegrees: Float = 0f,
     val studioHistogram: RgbHistogram? = null,
     val studioExif: List<Pair<String, String>> = emptyList(),
     val longExposureMode: LongExposureMode = LongExposureMode.OFF,
@@ -245,6 +250,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal val maxPendingCaptures = 12
 
     internal var studioAutoSaveJob: Job? = null
+    internal var studioHistoryCommitJob: Job? = null
+    internal var pendingStudioHistoryRecipe: EnhancementRecipe? = null
     internal val studioHistory = RecipeHistory()
     internal var recipeClipboard: EnhancementRecipe? = null
     internal var studioLut: CubeLut? = null
@@ -255,9 +262,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal var timelapseJob: Job? = null
     internal var bindRetryJob: Job? = null
     internal var bindRetryCount: Int = 0
+    internal val unsupported60Lenses = mutableSetOf<Int>()
     internal var timelapseActive = false
     @Volatile internal var timelapseFramesDir: File? = null
-    internal var studioLeveledPath: String? = null
+    internal var externalMicDevice: AudioDeviceInfo? = null
+    internal var externalMicCallback: AudioDeviceCallback? = null
+    @Volatile internal var externalMicIsBluetooth = false
+    @Volatile internal var externalMicRouteActive = false
+    internal var thermalMonitorJob: Job? = null
+    internal var videoRetryJob: Job? = null
+    internal var videoRetryAttempt = 0
+    internal var videoStopRequested = false
+    internal var pendingThermalDowngrade = false
+    internal var lastThermalWarning: String? = null
     internal val studioSaveMutex = Mutex()
     internal var shutterSoundPlayer: MediaActionSound? = null
     internal var lastPortraitWarnMs = 0L
@@ -285,6 +302,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _state.update { it.copy(lastThumbUri = thumb.first, lastThumbBitmap = thumb.second) }
             }
         }
+        registerAudioDeviceMonitor()
         detectExternalMic()
     }
 
@@ -326,10 +344,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             supportedVq.isNotEmpty() -> supportedVq.first()
             else -> st.videoQuality
         }
-        val supportedFps = if (st.mode == CameraMode.VIDEO) {
-            cameraController.getSupportedVideoFps(st.lensFacing)
-        } else { listOf(30) }
-        val effectiveFps = if (supportedFps.contains(st.settings.videoFps)) st.settings.videoFps else 30
+        // FPS capability belongs to the lens, not to the current mode. Settings can be
+        // opened while taking photos, so always expose the real list for the active lens.
+        val rawSupportedFps = cameraController.getSupportedVideoFps(st.lensFacing)
+        val supportedFps = if (st.lensFacing in unsupported60Lenses) {
+            rawSupportedFps.filter { it < 60 }.ifEmpty { listOf(30) }
+        } else {
+            rawSupportedFps
+        }
+        val effectiveFps = if (supportedFps.contains(st.settings.videoFps)) st.settings.videoFps
+            else if (supportedFps.contains(30)) 30
+            else supportedFps.firstOrNull() ?: 30
         val hevcAvailable = cameraController.isHevcEncoderAvailable()
         val supportedCodecs = if (hevcAvailable) listOf(VideoCodec.H264, VideoCodec.HEVC) else listOf(VideoCodec.H264)
         val effectiveCodec = if (st.settings.videoHevc && hevcAvailable) VideoCodec.HEVC else VideoCodec.H264
@@ -348,6 +373,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             videoQuality = effectiveVq,
             videoFps = effectiveFps,
             stabilizationMode = st.settings.videoStabilization,
+            audioSource = if (externalMicIsBluetooth) {
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            } else {
+                MediaRecorder.AudioSource.CAMCORDER
+            },
             preferHevc = effectiveCodec == VideoCodec.HEVC,
             useUltraWide = useWideLens,
             rawDngEnabled = st.settings.rawDngEnabled && st.diagnostics.supportsRawDng && st.mode != CameraMode.VIDEO,
@@ -397,9 +427,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _state.update { it.copy(currentZoom = 1f, usingUltraWide = false) }
                     showToast("Ultra-wide indisponível; voltando para 1×")
                     rebindCamera()
-                } else if (st.mode == CameraMode.VIDEO && st.videoFps >= 60) {
-                    _state.update { it.copy(videoFps = 30) }
-                    showToast("60fps indisponível neste modo; usando 30fps")
+                } else if (st.mode == CameraMode.VIDEO && effectiveFps >= 60) {
+                    unsupported60Lenses.add(st.lensFacing)
+                    val fallbackSettings = _state.value.settings.copy(videoFps = 30)
+                    _state.update {
+                        it.copy(
+                            videoFps = 30,
+                            supportedVideoFps = it.supportedVideoFps.filter { fps -> fps < 60 }.ifEmpty { listOf(30) },
+                            settings = fallbackSettings
+                        )
+                    }
+                    viewModelScope.launch { settingsStore.update(fallbackSettings) }
+                    showToast("60fps indisponível nesta câmera; voltando para 30fps")
                     rebindCamera()
                 } else if (bindRetryCount < 3) {
                     val attempt = bindRetryCount++
@@ -543,6 +582,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Pare a gravação antes de trocar de modo")
             return
         }
+        if (cur.isCapturing) {
+            showToast("Aguarde a captura terminar")
+            return
+        }
         countdownJob?.cancel()
         val autoPreset = when (mode) {
             CameraMode.AUTO_PRO -> PhotoPreset.AUTO_AI
@@ -565,6 +608,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 currentZoom = autoZoom,
                 usingUltraWide = cameraController.hasUltraWideLens(cur.lensFacing) && autoZoom < 0.88f,
                 countdownRemaining = 0,
+                longExposureMode = if (mode == CameraMode.MANUAL) it.longExposureMode else LongExposureMode.OFF,
+                coachHudDismissed = false,
+                showCoachExpanded = false,
                 showProSliders = mode == CameraMode.MANUAL,
                 showPresetStrip = if (mode == CameraMode.MANUAL || mode == CameraMode.VIDEO) false else it.showPresetStrip
             )
@@ -656,6 +702,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(showCoachExpanded = !it.showCoachExpanded) }
     }
 
+    fun dismissCoachHud() {
+        _state.update { it.copy(showCoachExpanded = false, coachHudDismissed = true) }
+        hapticTick()
+    }
+
     fun setSettingsSheetVisible(visible: Boolean) {
         if (visible && _state.value.isRecording) {
             showToast("Pare a gravação para abrir os ajustes")
@@ -693,7 +744,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         tip.suggestedPreset?.let { selectPreset(it) }
         tip.suggestedGrid?.let { updateSettings(cur.settings.copy(gridOverlay = it)) }
         _state.update { it.copy(showCoachExpanded = false) }
-        showToast("Ajuste aplicado ✨")
+        showToast("Ajuste aplicado")
         hapticTick()
     }
 
@@ -721,13 +772,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun tapToFocus(x: Float, y: Float, lock: Boolean = false) {
         val pv = activePreviewView ?: return
         cameraController.tapToFocus(pv, x, y, lock)
-        _state.update { it.copy(manual = it.manual.copy(focusLocked = lock)) }
+        _state.update { it.copy(aeAfLocked = lock, manual = it.manual.copy(focusLocked = lock)) }
         hapticTick()
     }
 
     fun unlockFocus() {
         cameraController.cancelFocusLock()
-        _state.update { it.copy(manual = it.manual.copy(focusLocked = false)) }
+        _state.update { it.copy(aeAfLocked = false, manual = it.manual.copy(focusLocked = false)) }
     }
 
     fun setPortraitFx(fx: Int) {
@@ -766,8 +817,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resetManualSettings() {
         val cur = _state.value
+        if (cur.isCapturing) return
         val reset = cur.manual.copy(evIndex = 0, iso = null, shutterSpeedNs = null, wbMode = WhiteBalanceMode.AUTO, focusLocked = false)
-        _state.update { it.copy(manual = reset) }
+        _state.update { it.copy(manual = reset, aeAfLocked = false, longExposureMode = LongExposureMode.OFF) }
         cameraController.cancelFocusLock()
         cameraController.applyManualSettings(reset, false)
         showToast("Exposição e cores em Auto")
@@ -781,7 +833,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (st.isTimelapseActive) {
                 stopTimelapseRecording()
             } else if (st.isRecording) {
-                cameraController.stopRecording()
+                stopVideoRecording()
             } else if (st.timelapseInterval != TimelapseInterval.OFF) {
                 startTimelapseRecording()
             } else {
@@ -833,8 +885,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onHostPause() {
         clapDetector?.stop()
+        videoRetryJob?.cancel()
+        videoRetryJob = null
+        videoRetryAttempt = 0
+        videoStopRequested = false
+        thermalMonitorJob?.cancel()
+        thermalMonitorJob = null
+        releaseExternalMicRoute()
+        if (_state.value.isTimelapseActive) {
+            // Finish and encode captured timelapse frames instead of leaving the job orphaned.
+            stopTimelapseRecording()
+        }
         if (_state.value.isRecording) {
-            cameraController.stopRecording()
+            stopVideoRecording()
             _state.update {
                 it.copy(
                     isRecording = false,
@@ -852,11 +915,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         voiceListener?.stop()
         clapDetector?.stop()
+        unregisterAudioDeviceMonitor()
+        releaseExternalMicRoute()
+        thermalMonitorJob?.cancel()
+        videoRetryJob?.cancel()
         timelapseActive = false
         timelapseJob?.cancel()
         timelapseFramesDir?.deleteRecursively()
         super.onCleared()
-        clearLeveledFile()
         levelSensor.stop()
         cameraController.stopRecording()
         cameraController.release()

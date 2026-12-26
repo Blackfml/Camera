@@ -23,6 +23,21 @@ import kotlinx.coroutines.launch
         updateHandsFree()
     }
 
+    internal fun CameraViewModel.openVideoShortcut() {
+        if (_state.value.isRecording) return
+        _state.update {
+            it.copy(
+                screen = AppScreen.CAMERA,
+                mode = br.com.camera.app.model.CameraMode.VIDEO,
+                showCoachExpanded = false,
+                showPresetStrip = false,
+                showProSliders = false
+            )
+        }
+        rebindCamera()
+        updateHandsFree()
+    }
+
     internal suspend fun CameraViewModel.exportFavoritesBackup(): String = settingsStore.exportFavoritesJson()
 
     internal suspend fun CameraViewModel.importFavoritesBackup(json: String): Int = settingsStore.importFavoritesJson(json)
@@ -45,7 +60,7 @@ import kotlinx.coroutines.launch
             val name = "Receita ${System.currentTimeMillis().toString().takeLast(4)}"
             settingsStore.saveFavoriteRecipe(name, r)
             loadFavoriteRecipes()
-            showToast("Receita salva: $name ✨")
+            showToast("Receita salva: $name")
         }
     }
 

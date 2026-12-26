@@ -827,7 +827,7 @@ object ImageEnhancer {
      * Computes a fast LiveAnalysis snapshot directly from an Android Bitmap
      * (used by the Post-Photo Studio and PhotoEvaluator).
      */
-    fun analyzeBitmap(bitmap: Bitmap): LiveAnalysis {
+    fun analyzeBitmap(bitmap: Bitmap, faceCount: Int = 0): LiveAnalysis {
         val w = bitmap.width
         val h = bitmap.height
         val stepX = max(1, w / 48)
@@ -948,7 +948,8 @@ object ImageEnhancer {
             upperBlueScore = upperBlueScore,
             sharpnessMetric = sharp,
             histogram = hist,
-            scene = scene
+            scene = if (faceCount > 0) SceneType.PORTRAIT else scene,
+            faceCount = faceCount
         )
     }
 
@@ -978,7 +979,6 @@ object ImageEnhancer {
         ExifInterface.TAG_LIGHT_SOURCE,
         ExifInterface.TAG_FLASH,
         ExifInterface.TAG_WHITE_BALANCE,
-        ExifInterface.TAG_COLOR_SPACE,
         ExifInterface.TAG_SCENE_CAPTURE_TYPE,
         ExifInterface.TAG_DIGITAL_ZOOM_RATIO,
         ExifInterface.TAG_MAX_APERTURE_VALUE,

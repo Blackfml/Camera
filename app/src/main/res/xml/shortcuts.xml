@@ -1,10 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
-    <shortcut android:shortcutId="camera" android:enabled="true" android:shortcutShortLabel="@string/app_name" android:shortcutLongLabel="@string/app_name">
-        <intent android:action="android.intent.action.MAIN" android:targetPackage="br.com.camera.app" android:targetClass="br.com.camera.app.MainActivity" />
-        <categories android:name="android.shortcut.conversation" />
+    <shortcut android:shortcutId="camera" android:enabled="true" android:shortcutShortLabel="@string/shortcut_camera" android:shortcutLongLabel="@string/shortcut_camera_long">
+        <intent android:action="br.com.camera.app.OPEN_CAMERA" android:targetPackage="br.com.camera.app" android:targetClass="br.com.camera.app.MainActivity" />
     </shortcut>
-    <shortcut android:shortcutId="gallery" android:enabled="true" android:shortcutShortLabel="@string/shortcut_gallery" android:shortcutLongLabel="@string/shortcut_gallery">
+    <shortcut android:shortcutId="video" android:enabled="true" android:shortcutShortLabel="@string/shortcut_video" android:shortcutLongLabel="@string/shortcut_video_long">
+        <intent android:action="br.com.camera.app.OPEN_VIDEO" android:targetPackage="br.com.camera.app" android:targetClass="br.com.camera.app.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="gallery" android:enabled="true" android:shortcutShortLabel="@string/shortcut_gallery" android:shortcutLongLabel="@string/shortcut_gallery_long">
         <intent android:action="br.com.camera.app.OPEN_GALLERY" android:targetPackage="br.com.camera.app" android:targetClass="br.com.camera.app.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="studio" android:enabled="true" android:shortcutShortLabel="@string/shortcut_studio" android:shortcutLongLabel="@string/shortcut_studio_long">
+        <intent android:action="br.com.camera.app.OPEN_STUDIO" android:targetPackage="br.com.camera.app" android:targetClass="br.com.camera.app.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="tips" android:enabled="true" android:shortcutShortLabel="@string/shortcut_tips" android:shortcutLongLabel="@string/shortcut_tips_long">
+        <intent android:action="br.com.camera.app.OPEN_TIPS" android:targetPackage="br.com.camera.app" android:targetClass="br.com.camera.app.MainActivity" />
     </shortcut>
 </shortcuts>

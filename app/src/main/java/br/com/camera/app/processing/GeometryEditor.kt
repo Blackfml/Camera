@@ -5,14 +5,17 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import kotlin.math.abs
-import kotlin.math.min
+import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 data class GeometrySpec(
     val cropRatio: Float? = null,
     val quarterTurns: Int = 0,
     val flipHorizontal: Boolean = false,
-    val verticalKeystone: Float = 0f
+    val verticalKeystone: Float = 0f,
+    val rotationDegrees: Float = 0f
 )
 
 object GeometryEditor {
@@ -25,14 +28,39 @@ object GeometryEditor {
 
     fun apply(source: Bitmap, spec: GeometrySpec): Bitmap {
         var bmp = source
+        fun replaceWith(next: Bitmap) {
+            if (next !== bmp) {
+                if (bmp !== source) bmp.recycle()
+                bmp = next
+            }
+        }
         val turns = ((spec.quarterTurns % 4) + 4) % 4
         if (turns != 0) {
             val m = Matrix().apply { postRotate(turns * 90f) }
-            bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            replaceWith(Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true))
         }
         if (spec.flipHorizontal) {
             val m = Matrix().apply { postScale(-1f, 1f) }
-            bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            replaceWith(Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true))
+        }
+        val extraRotation = spec.rotationDegrees
+        if (abs(extraRotation) > 0.01f) {
+            val w = bmp.width.toFloat()
+            val h = bmp.height.toFloat()
+            val rad = Math.toRadians(extraRotation.toDouble())
+            val c = abs(cos(rad)).toFloat()
+            val s = abs(sin(rad)).toFloat()
+            // Scale to cover the original frame so straightening never leaves empty corners.
+            val scale = max(w / (w * c + h * s), h / (w * s + h * c)).coerceAtLeast(1f)
+            val matrix = Matrix().apply {
+                postTranslate(-w / 2f, -h / 2f)
+                postRotate(extraRotation)
+                postScale(scale, scale)
+                postTranslate(w / 2f, h / 2f)
+            }
+            val out = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
+            Canvas(out).drawBitmap(bmp, matrix, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+            replaceWith(out)
         }
         val k = spec.verticalKeystone.coerceIn(-0.4f, 0.4f)
         if (abs(k) > 0.001f) {
@@ -47,8 +75,7 @@ object GeometryEditor {
             if (m.setPolyToPoly(src, 0, dst, 0, 4)) {
                 val out = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
                 Canvas(out).drawBitmap(bmp, m, Paint(Paint.FILTER_BITMAP_FLAG))
-                if (out !== bmp) bmp.recycle()
-                bmp = out
+                replaceWith(out)
             }
         }
         val ratio = spec.cropRatio
@@ -58,9 +85,7 @@ object GeometryEditor {
             val cw = targetW.coerceIn(1, w); val ch = targetH.coerceIn(1, h)
             val left = (w - cw) / 2; val top = (h - ch) / 2
             if (cw != w || ch != h) {
-                val cropped = Bitmap.createBitmap(bmp, left, top, cw, ch)
-                if (cropped !== bmp) bmp.recycle()
-                bmp = cropped
+                replaceWith(Bitmap.createBitmap(bmp, left, top, cw, ch))
             }
         }
         return bmp

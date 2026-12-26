@@ -12,8 +12,8 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.media.CamcorderProfile
-import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.media.MediaRecorder
 import android.media.MediaFormat
 import android.os.Build
 import android.util.Range
@@ -214,6 +214,7 @@ class CameraController(
         videoQuality: VideoQuality,
         videoFps: Int = 30,
         stabilizationMode: VideoStabilizationMode = VideoStabilizationMode.OIS_EIS,
+        audioSource: Int = MediaRecorder.AudioSource.CAMCORDER,
         preferHevc: Boolean = false,
         useUltraWide: Boolean = false,
         rawDngEnabled: Boolean = false,
@@ -298,12 +299,24 @@ class CameraController(
         // ultra-wide auxiliaries often expose a restricted LEGACY request set).
         if (!usingWide) {
             val previewInterop = Camera2Interop.Extender(previewBuilder)
+            val previewOisOn = supportsOis(lensFacing) && (!isVideoMode ||
+                (stabilizationMode != VideoStabilizationMode.OFF &&
+                    stabilizationMode != VideoStabilizationMode.EIS_ONLY))
             previewInterop.setCaptureRequestOption(
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                if (isVideoMode && stabilizationMode == VideoStabilizationMode.OFF)
-                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
-                else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                if (previewOisOn) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
             )
+            if (isVideoMode) {
+                val previewEisOn = supportsEis(lensFacing) &&
+                    (stabilizationMode == VideoStabilizationMode.OIS_EIS ||
+                        stabilizationMode == VideoStabilizationMode.EIS_ONLY)
+                previewInterop.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    if (previewEisOn) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                )
+            }
             previewInterop.setCaptureRequestOption(
                 CaptureRequest.CONTROL_AF_MODE,
                 if (isVideoMode) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
@@ -400,6 +413,7 @@ class CameraController(
                 VideoQuality.HD -> if (fps >= 60) 18_000_000 else 10_000_000
             }
             val recorder = Recorder.Builder()
+                .setAudioSource(audioSource)
                 .setQualitySelector(
                     QualitySelector.from(
                         quality,
@@ -431,8 +445,12 @@ class CameraController(
                     CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                     requestedFpsRange
                 )
-                val oisOn = stabilizationMode != VideoStabilizationMode.OFF
-                val eisOn = stabilizationMode == VideoStabilizationMode.OIS_EIS
+                val oisOn = supportsOis(lensFacing) &&
+                    (stabilizationMode == VideoStabilizationMode.OIS_EIS ||
+                        stabilizationMode == VideoStabilizationMode.OIS_ONLY)
+                val eisOn = supportsEis(lensFacing) &&
+                    (stabilizationMode == VideoStabilizationMode.OIS_EIS ||
+                        stabilizationMode == VideoStabilizationMode.EIS_ONLY)
                 videoInterop.setCaptureRequestOption(
                     CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                     if (oisOn) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
@@ -614,6 +632,29 @@ class CameraController(
         camera.cameraControl.setExposureCompensationIndex(clamped)
     }
 
+    /**
+     * Applies an exposure-compensation index and waits for the CameraX future
+     * before capturing, so HDR+/Night bracket frames are not shot with a stale EV.
+     */
+    fun applyExposureCompensationAndCapture(
+        index: Int,
+        outputFile: File,
+        onSaved: (File) -> Unit,
+        onError: (Throwable) -> Unit
+    ) {
+        val camera = activeCamera
+        val range = camera?.cameraInfo?.exposureState?.exposureCompensationRange
+        if (camera == null || range == null) {
+            takePhotoToFile(outputFile, onSaved, onError)
+            return
+        }
+        val clamped = index.coerceIn(range.lower, range.upper)
+        camera.cameraControl.setExposureCompensationIndex(clamped).addListener({
+            runCatching { takePhotoToFile(outputFile, onSaved, onError) }
+                .onFailure { onError(it) }
+        }, mainExecutor)
+    }
+
     fun tapToFocus(previewView: PreviewView, x: Float, y: Float, lockFocus: Boolean = false) {
         val camera = activeCamera ?: return
         val point = previewView.meteringPointFactory.createPoint(x, y)
@@ -775,6 +816,19 @@ class CameraController(
                 runCatching { Camera2CameraInfo.from(info).cameraId }.getOrNull()
                     ?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
             }
+        // CameraX may expose only the logical camera. Query CameraManager as well so
+        // physical/main IDs are included when checking FPS and CamcorderProfile support.
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        runCatching {
+            manager?.cameraIdList?.forEach { id ->
+                val chars = runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
+                if (chars?.get(CameraCharacteristics.LENS_FACING) == lensFacing) ids.add(id)
+            }
+        }
+        if (ids.isEmpty()) {
+            if (lensFacing == CameraSelector.LENS_FACING_BACK) ids.add("0")
+            if (lensFacing == CameraSelector.LENS_FACING_FRONT) ids.add("1")
+        }
         return ids.toList()
     }
 
@@ -785,43 +839,79 @@ class CameraController(
         }
     }
 
+    private fun supportsOis(lensFacing: Int): Boolean =
+        cameraCharacteristicsForFacing(lensFacing).any { chars ->
+            chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                ?.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+        }
+
+    private fun supportsEis(lensFacing: Int): Boolean =
+        cameraCharacteristicsForFacing(lensFacing).any { chars ->
+            chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                ?.contains(CameraCharacteristics.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true
+        }
+
     private fun fpsRanges(lensFacing: Int): List<Range<Int>> = runCatching {
         cameraCharacteristicsForFacing(lensFacing).flatMap { chars ->
             chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()
         }.distinct()
     }.getOrNull().orEmpty()
 
-    private fun isEncoder1080p60Available(): Boolean = runCatching {
-        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
-            if (!info.isEncoder) return@any false
-            info.supportedTypes.any { type ->
-                if (!type.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) &&
-                    !type.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, true)) return@any false
-                runCatching {
-                    info.getCapabilitiesForType(type).videoCapabilities
-                        ?.areSizeAndRateSupported(1920, 1080, 60.0) == true
-                }.getOrDefault(false)
+    private fun streamMapSupports1080p60(lensFacing: Int): Boolean {
+        for (chars in cameraCharacteristicsForFacing(lensFacing)) {
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: continue
+            val minDurationNs = runCatching {
+                map.getOutputMinFrameDuration(android.graphics.SurfaceTexture::class.java, android.util.Size(1920, 1080))
+            }.getOrDefault(0L)
+            if (minDurationNs > 0L && 1_000_000_000L / minDurationNs >= 59) return true
+        }
+        return false
+    }
+
+    private fun highSpeedSupports1080p60(lensFacing: Int): Boolean {
+        for (chars in cameraCharacteristicsForFacing(lensFacing)) {
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: continue
+            val sizes = runCatching { map.highSpeedVideoSizes?.toList().orEmpty() }.getOrDefault(emptyList())
+            for (size in sizes) {
+                if (!isFullHdSize(size.width, size.height)) continue
+                val fpsRanges = runCatching {
+                    map.getHighSpeedVideoFpsRangesFor(size)?.toList().orEmpty()
+                }.getOrDefault(emptyList())
+                if (fpsRanges.any { it.contains(60) }) return true
             }
         }
-    }.getOrDefault(false)
+        return false
+    }
+
+    private fun isFullHdSize(width: Int, height: Int): Boolean =
+        maxOf(width, height) >= 1920 && minOf(width, height) >= 1080
 
     private fun camcorderSupports1080p60(lensFacing: Int): Boolean {
-        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
-        val ids = linkedSetOf<String>()
-        ids.addAll(cameraIdsForFacing(lensFacing))
-        if (lensFacing == CameraSelector.LENS_FACING_BACK) ids.add("0")
-        if (lensFacing == CameraSelector.LENS_FACING_FRONT) ids.add("1")
+        val ids = cameraIdsForFacing(lensFacing)
         val qualities = listOf(
             CamcorderProfile.QUALITY_HIGH_SPEED_1080P,
             CamcorderProfile.QUALITY_1080P
         )
-        return ids.mapNotNull { it.toIntOrNull() }.distinct().any { id ->
-            qualities.any { q ->
+        return ids.any { cameraId ->
+            val numericId = cameraId.toIntOrNull()
+            val legacy = numericId != null && qualities.any { q ->
                 runCatching {
-                    CamcorderProfile.hasProfile(id, q) &&
-                        CamcorderProfile.get(id, q).videoFrameRate >= 59
+                    CamcorderProfile.hasProfile(numericId, q) &&
+                        CamcorderProfile.get(numericId, q).videoFrameRate >= 59
                 }.getOrDefault(false)
             }
+            val encoderProfiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    CamcorderProfile.getAll(cameraId, CamcorderProfile.QUALITY_1080P)
+                        ?.videoProfiles
+                        ?.any { profile ->
+                            isFullHdSize(profile.width, profile.height) && profile.frameRate >= 59
+                        } == true
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+            legacy || encoderProfiles
         }
     }
 
@@ -834,11 +924,16 @@ class CameraController(
         val model = "${Build.MANUFACTURER} ${Build.MODEL} ${Build.DEVICE}".uppercase()
         val knownRedmi60 = lensFacing == CameraSelector.LENS_FACING_BACK &&
             (model.contains("23117RA68") || model.contains("NOTE 13 PRO") || model.contains("EMERALD"))
-        val fallback60 = isEncoder1080p60Available() &&
-            (camcorderSupports1080p60(lensFacing) || knownRedmi60) &&
-            getSupportedVideoQualities(lensFacing).contains(VideoQuality.FHD)
-        if (fallback60 && !list.contains(60)) list.add(60)
-        if (list.isEmpty()) list.add(30)
+        val cameraEvidence60 = streamMapSupports1080p60(lensFacing) ||
+            highSpeedSupports1080p60(lensFacing) ||
+            camcorderSupports1080p60(lensFacing)
+        val hasFullHd = getSupportedVideoQualities(lensFacing).contains(VideoQuality.FHD)
+        // Some MediaTek HALs hide [60,60] from AE ranges and/or expose an incomplete
+        // encoder capability list. Trust Camera2 high-speed/CamcorderProfile evidence,
+        // and keep an explicit device fallback for the Redmi Note 13 Pro 4G.
+        val canOffer60 = hasFullHd && (cameraEvidence60 || knownRedmi60)
+        if (canOffer60 && !list.contains(60)) list.add(60)
+        if (!list.contains(30)) list.add(30)
         return list.sorted()
     }
 

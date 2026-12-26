@@ -21,6 +21,7 @@ enum class VideoCodec(val label: String, val mime: String) {
 enum class VideoStabilizationMode(val label: String) {
     OIS_EIS("OIS + EIS"),
     OIS_ONLY("Só OIS"),
+    EIS_ONLY("Só EIS"),
     OFF("Desligada")
 }
 
@@ -91,15 +92,15 @@ enum class WhiteBalanceMode(val label: String) {
     FLUORESCENT("Fria")
 }
 
-enum class SceneType(val label: String, val emoji: String) {
-    BALANCED("Luz Equilibrada", "✨"),
-    BACKLIGHT("Contra-luz", "☀️"),
-    LOW_LIGHT("Pouca Luz", "🌙"),
-    HARSH_SUN("Sol Forte", "🔆"),
-    PORTRAIT("Retrato", "👤"),
-    LANDSCAPE("Paisagem / Céu", "🌄"),
-    FOOD_WARM("Comida / Quente", "🍽️"),
-    HAZY_LENS("Lente / Neblina", "🌫️")
+enum class SceneType(val label: String) {
+    BALANCED("Luz Equilibrada"),
+    BACKLIGHT("Contra-luz"),
+    LOW_LIGHT("Pouca Luz"),
+    HARSH_SUN("Sol Forte"),
+    PORTRAIT("Retrato"),
+    LANDSCAPE("Paisagem / Céu"),
+    FOOD_WARM("Comida / Quente"),
+    HAZY_LENS("Lente / Neblina")
 }
 
 enum class TipSeverity {
@@ -306,7 +307,11 @@ data class LiveAnalysis(
     val balanceX: Float = 0.5f,            // 0..1 visual weight horizontal centroid
     val balanceY: Float = 0.5f,            // 0..1 visual weight vertical centroid
     val scene: SceneType = SceneType.BALANCED,
-    val faceCount: Int = 0
+    val faceCount: Int = 0,
+    val maskWidth: Int = 0,
+    val maskHeight: Int = 0,
+    val zebraMask: BooleanArray = BooleanArray(0),
+    val peakingMask: BooleanArray = BooleanArray(0)
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -315,13 +320,21 @@ data class LiveAnalysis(
             stdLuma == other.stdLuma &&
             scene == other.scene &&
             faceCount == other.faceCount &&
-            histogram.contentEquals(other.histogram)
+            histogram.contentEquals(other.histogram) &&
+            maskWidth == other.maskWidth &&
+            maskHeight == other.maskHeight &&
+            zebraMask.contentEquals(other.zebraMask) &&
+            peakingMask.contentEquals(other.peakingMask)
     }
 
     override fun hashCode(): Int {
         var result = meanLuma.hashCode()
         result = 31 * result + scene.hashCode()
         result = 31 * result + histogram.contentHashCode()
+        result = 31 * result + maskWidth
+        result = 31 * result + maskHeight
+        result = 31 * result + zebraMask.contentHashCode()
+        result = 31 * result + peakingMask.contentHashCode()
         return result
     }
 }

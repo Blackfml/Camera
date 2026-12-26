@@ -23,6 +23,12 @@ import kotlin.math.roundToInt
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "camera_settings")
 
+internal fun normalizeVideoFps(value: Int): Int = when {
+    value == 24 || value == 30 || value == 60 -> value
+    value > 60 -> 60
+    else -> 30
+}
+
 class SettingsStore(private val context: Context) {
 
     private object Keys {
@@ -225,7 +231,7 @@ class SettingsStore(private val context: Context) {
             autoLevelCapture = prefs[Keys.AUTO_LEVEL_CAPTURE] ?: false,
             smartAutoCapture = prefs[Keys.SMART_AUTO_CAPTURE] ?: false,
             portraitFx = (prefs[Keys.PORTRAIT_FX] ?: 10).coerceIn(0, 16),
-            videoFps = if ((prefs[Keys.VIDEO_FPS] ?: 30) >= 60) 60 else 30,
+            videoFps = normalizeVideoFps(prefs[Keys.VIDEO_FPS] ?: 30),
             videoStabilization = prefs[Keys.VIDEO_STABILIZATION]?.let {
                 runCatching { VideoStabilizationMode.valueOf(it) }.getOrNull()
             } ?: VideoStabilizationMode.OIS_EIS,
@@ -266,7 +272,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.AUTO_LEVEL_CAPTURE] = settings.autoLevelCapture
             prefs[Keys.SMART_AUTO_CAPTURE] = settings.smartAutoCapture
             prefs[Keys.PORTRAIT_FX] = settings.portraitFx.coerceIn(0, 16)
-            prefs[Keys.VIDEO_FPS] = if (settings.videoFps >= 60) 60 else 30
+            prefs[Keys.VIDEO_FPS] = normalizeVideoFps(settings.videoFps)
             prefs[Keys.VIDEO_STABILIZATION] = settings.videoStabilization.name
             prefs[Keys.VIDEO_HEVC] = settings.videoHevc
             prefs[Keys.VIDEO_MUTED] = settings.videoMuted

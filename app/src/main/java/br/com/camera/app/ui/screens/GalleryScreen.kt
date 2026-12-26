@@ -3,9 +3,12 @@ package br.com.camera.app.ui.screens
 import br.com.camera.app.ui.*
 
 import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,6 +16,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -22,8 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,9 +49,44 @@ import br.com.camera.app.ui.theme.CameraColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class GalleryItem(val id: Long, val uri: Uri, val isVideo: Boolean, val desc: String, val favorite: Boolean)
+private data class GalleryItem(
+    val id: Long,
+    val uri: Uri,
+    val isVideo: Boolean,
+    val desc: String,
+    val favorite: Boolean,
+    val key: String,
+    val presetLabel: String? = null,
+    val score: Int? = null
+)
 
-private enum class GalleryFilter(val label: String) { ALL("Todos"), PHOTOS("Fotos"), VIDEOS("Vídeos"), FAVORITES("Favoritos") }
+private enum class GalleryFilter(val label: String) {
+    ALL("Todos"),
+    PHOTOS("Fotos"),
+    VIDEOS("Vídeos"),
+    FAVORITES("Favoritos"),
+    BEST("Nota 80+")
+}
+
+private object GalleryFavoritesStore {
+    private const val PREFS = "gallery_favorites"
+    private const val KEY = "keys"
+
+    fun load(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY, emptySet())?.toSet().orEmpty()
+
+    fun toggle(context: Context, key: String): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val keys = prefs.getStringSet(KEY, emptySet())?.toMutableSet() ?: mutableSetOf()
+        val added = if (!keys.remove(key)) {
+            keys.add(key)
+            true
+        } else false
+        prefs.edit().putStringSet(KEY, keys).apply()
+        return added
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,15 +101,57 @@ fun GalleryScreen(viewModel: CameraViewModel) {
         if (result.resultCode == android.app.Activity.RESULT_OK) reload++
     }
 
+    fun performDelete(item: GalleryItem) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val op = MediaStore.createDeleteRequest(context.contentResolver, listOf(item.uri))
+                deleteLauncher.launch(IntentSenderRequest.Builder(op.intentSender).build())
+            }.onFailure {
+                Toast.makeText(context, "Não foi possível excluir este item", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val deleted = runCatching { context.contentResolver.delete(item.uri, null, null) > 0 }.getOrDefault(false)
+            if (deleted) {
+                items = items.filterNot { it.key == item.key }
+                Toast.makeText(context, "Item excluído", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Não foi possível excluir este item", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     LaunchedEffect(reload, filter) {
         loading = true
         items = withContext(Dispatchers.IO) {
             val list = mutableListOf<GalleryItem>()
-            val projection = arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.Images.Media.DESCRIPTION)
-            val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?,?)"
-            val args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(), MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
+            val favoriteKeys = GalleryFavoritesStore.load(context)
+            val projection = arrayOf(
+                MediaStore.Files.FileColumns._ID,
+                MediaStore.Files.FileColumns.MEDIA_TYPE,
+                MediaStore.Images.Media.DESCRIPTION
+            )
+            val args = mutableListOf(
+                MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+                MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
+            )
+            val selection = StringBuilder("${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?,?)")
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                selection.append(" AND (${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?)")
+                args += "Pictures/camera%"
+                args += "Movies/camera%"
+            } else {
+                selection.append(" AND (${MediaStore.MediaColumns.DATA} LIKE ? OR ${MediaStore.MediaColumns.DATA} LIKE ?)")
+                args += "%/Pictures/camera/%"
+                args += "%/Movies/camera/%"
+            }
             runCatching {
-                context.contentResolver.query(MediaStore.Files.getContentUri("external"), projection, selection, args, "${MediaStore.Files.FileColumns.DATE_ADDED} DESC")?.use { c ->
+                context.contentResolver.query(
+                    MediaStore.Files.getContentUri("external"),
+                    projection,
+                    selection.toString(),
+                    args.toTypedArray(),
+                    "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
+                )?.use { c ->
                     while (c.moveToNext() && list.size < 300) {
                         val id = c.getLong(0)
                         val type = c.getInt(1)
@@ -74,11 +159,16 @@ fun GalleryScreen(viewModel: CameraViewModel) {
                         val isVideo = type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
                         val uri = if (isVideo) ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                         else ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                        val fav = desc.contains("fav:1")
+                        val key = "${if (isVideo) "video" else "image"}:$id"
+                        val fav = desc.contains("fav:1") || key in favoriteKeys
                         if (filter == GalleryFilter.PHOTOS && isVideo) continue
                         if (filter == GalleryFilter.VIDEOS && !isVideo) continue
                         if (filter == GalleryFilter.FAVORITES && !fav) continue
-                        list += GalleryItem(id, uri, isVideo, desc, fav)
+                        val parts = desc.split("|").map { it.trim() }
+                        val presetLabel = parts.getOrNull(1)?.takeIf { it.isNotBlank() && it != "camera" }
+                        val score = Regex("score:(\\d+)").find(desc)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        if (filter == GalleryFilter.BEST && (score ?: 0) < 80) continue
+                        list += GalleryItem(id, uri, isVideo, desc, fav, key, presetLabel, score)
                     }
                 }
             }
@@ -95,7 +185,10 @@ fun GalleryScreen(viewModel: CameraViewModel) {
             Text("Galeria", color = CameraColors.TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             IconButton(onClick = { reload++ }) { Icon(Icons.Rounded.Refresh, "Atualizar", tint = CameraColors.TextSecondary) }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             GalleryFilter.values().forEach { f ->
                 val selected = f == filter
                 Box(Modifier.clip(RoundedCornerShape(50)).background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
@@ -113,7 +206,7 @@ fun GalleryScreen(viewModel: CameraViewModel) {
             }
         } else if (items.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Text("📷", fontSize = 48.sp)
+                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = CameraColors.TextMuted, modifier = Modifier.size(54.dp))
                 Spacer(Modifier.height(12.dp))
                 Text("Nada por aqui ainda", color = CameraColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
@@ -132,18 +225,49 @@ fun GalleryScreen(viewModel: CameraViewModel) {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(item.uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
                         } else viewModel.openStudioForUri(item.uri)
                     }, onDelete = {
-                        val op = MediaStore.createDeleteRequest(context.contentResolver, listOf(item.uri))
-                        val intent = op.intentSender
-                        runCatching { deleteLauncher.launch(IntentSenderRequest.Builder(intent).build()) }
+                        pendingDelete = item
+                    }, onToggleFavorite = {
+                        val nowFavorite = GalleryFavoritesStore.toggle(context, item.key)
+                        items = items.map {
+                            if (it.key == item.key) it.copy(favorite = nowFavorite) else it
+                        }.filter { filter != GalleryFilter.FAVORITES || it.favorite }
                     })
                 }
             }
         }
     }
+
+    pendingDelete?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Excluir item?", color = CameraColors.TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "A mídia será removida do aparelho. Essa ação não pode ser desfeita.",
+                    color = CameraColors.TextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    performDelete(item)
+                }) { Text("Excluir", color = CameraColors.Danger, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancelar", color = CameraColors.TextSecondary) }
+            },
+            containerColor = CameraColors.SurfaceDark
+        )
+    }
 }
 
 @Composable
-private fun GalleryCell(item: GalleryItem, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun GalleryCell(
+    item: GalleryItem,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+    onToggleFavorite: () -> Unit
+) {
     val context = LocalContext.current
     val bmp by produceState<android.graphics.Bitmap?>(null, item.uri) {
         value = withContext(Dispatchers.IO) {
@@ -153,15 +277,55 @@ private fun GalleryCell(item: GalleryItem, onOpen: () -> Unit, onDelete: () -> U
             }.getOrNull()
         }
     }
-    Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(CameraColors.SurfaceDark).border(0.5.dp, CameraColors.GlassBorder, RoundedCornerShape(10.dp))) {
+    Box(
+        Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+            .background(CameraColors.SurfaceDark)
+            .border(0.5.dp, CameraColors.GlassBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpen)
+    ) {
         bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).size(24.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f)).clickable(onClick = onDelete), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.Delete, "Excluir", tint = Color.White, modifier = Modifier.size(14.dp))
+        Box(
+            Modifier.align(Alignment.TopStart).padding(5.dp).size(40.dp).clip(CircleShape)
+                .background(Color.Black.copy(alpha = .55f)).clickable(onClick = onToggleFavorite),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (item.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                if (item.favorite) "Remover dos favoritos" else "Favoritar",
+                tint = if (item.favorite) CameraColors.Amber else Color.White,
+                modifier = Modifier.size(21.dp)
+            )
         }
-        if (item.isVideo) Box(Modifier.align(Alignment.BottomStart).padding(4.dp).size(22.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
+        Box(
+            Modifier.align(Alignment.BottomEnd).padding(5.dp).size(40.dp).clip(CircleShape)
+                .background(Color.Black.copy(alpha = .55f)).clickable(onClick = onDelete),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Delete, "Excluir", tint = Color.White, modifier = Modifier.size(19.dp))
         }
-        if (item.favorite) Text("★", color = CameraColors.Amber, fontSize = 14.sp, modifier = Modifier.align(Alignment.TopEnd).padding(5.dp))
-        Box(Modifier.matchParentSize().clickable(onClick = onOpen))
+        if (item.isVideo) {
+            Box(
+                Modifier.align(Alignment.BottomStart).padding(5.dp).size(26.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
+            }
+        }
+        val badge = buildList {
+            item.presetLabel?.let { add(it) }
+            item.score?.let { add("$it") }
+        }.joinToString(" · ")
+        if (badge.isNotBlank()) {
+            Text(
+                badge,
+                color = Color.White,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
+                    .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = .58f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            )
+        }
     }
 }

@@ -1,6 +1,13 @@
 package br.com.camera.app.processing
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import androidx.core.content.ContextCompat
 import java.util.Calendar
+import java.util.TimeZone
+import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.cos
 import kotlin.math.sin
@@ -17,6 +24,34 @@ data class SunPrediction(
 
 /** Offline golden/blue-hour predictor using approximate solar equations. */
 object SunLightPredictor {
+    /**
+     * Uses the last known GPS/network fix when location permission is granted and fresh
+     * enough to be useful; otherwise falls back to São Paulo with the device timezone.
+     */
+    fun predictForDevice(context: Context, nowMillis: Long = System.currentTimeMillis()): SunPrediction {
+        val location = runCatching {
+            val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (!fine && !coarse) return@runCatching null
+            val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return@runCatching null
+            val candidates = listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            ).mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
+            candidates.filter { abs(nowMillis - it.time) <= 24L * 60L * 60L * 1000L }
+                .maxByOrNull { it.time }
+                ?: candidates.maxByOrNull { it.time }?.takeIf { abs(nowMillis - it.time) <= 7L * 24L * 60L * 60L * 1000L }
+        }.getOrNull()
+        val tzOffsetHours = TimeZone.getDefault().getOffset(nowMillis) / 3_600_000.0
+        return predict(
+            nowMillis = nowMillis,
+            latitude = location?.latitude ?: -23.55,
+            longitude = location?.longitude ?: -46.63,
+            tzOffsetHours = tzOffsetHours
+        )
+    }
+
     fun predict(nowMillis: Long, latitude: Double = -23.55, longitude: Double = -46.63, tzOffsetHours: Double = -3.0): SunPrediction {
         val lat = latitude.coerceIn(-66.0, 66.0)
         val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply { timeInMillis = nowMillis }
