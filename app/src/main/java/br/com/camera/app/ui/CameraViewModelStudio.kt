@@ -164,6 +164,8 @@ import kotlin.math.roundToInt
             it.copy(
                 studioRecipe = variation.recipe,
                 studioPreset = PhotoPreset.AUTO_AI,
+                studioAutoBaseRecipe = variation.recipe,
+                studioAutoIntensity = 1f,
                 studioSavedFeedback = null
             )
         }
@@ -194,6 +196,7 @@ import kotlin.math.roundToInt
                 studioStraightenDegrees = 0f,
                 studioLutName = null,
                 studioHistogram = null,
+                studioResolution = MediaStoreHelper.resolutionFromFile(rawPath) ?: "-",
                 studioExif = emptyList()
             )
         }
@@ -206,7 +209,7 @@ import kotlin.math.roundToInt
             val analysis = ImageEnhancer.analyzeBitmap(rawPreview)
             val evaluation = PhotoEvaluator.evaluate(rawPreview, analysis)
             val variations = ImageEnhancer.buildAutoVariations(analysis, recipeUsed.portraitFx)
-            val faceCount = _liveAnalysis.value.faceCount
+            val faceCount = 0
             val variationThumbs = buildVariationThumbs(rawPreview, variations, faceCount)
             val edited = ImageEnhancer.applyRecipe(rawPreview, recipeUsed, faceCount = faceCount)
             withContext(Dispatchers.Main) {
@@ -225,6 +228,10 @@ import kotlin.math.roundToInt
                         studioAutoSaveUri = processedUri,
                         studioSceneLabel = analysis.scene.label,
                         studioScore = evaluation.score,
+                        studioBeforeScore = evaluation.score,
+                        studioLiveScore = evaluation.score,
+                        studioAutoBaseRecipe = recipeUsed,
+                        studioAutoIntensity = 1f,
                         studioFaceCount = faceCount
                     )
                 }
@@ -253,6 +260,7 @@ import kotlin.math.roundToInt
                 studioStraightenDegrees = 0f,
                 studioLutName = null,
                 studioHistogram = null,
+                studioResolution = MediaStoreHelper.resolutionFromUri(getApplication(), uri) ?: "-",
                 studioExif = emptyList()
             )
         }
@@ -269,15 +277,26 @@ import kotlin.math.roundToInt
             val evaluation = PhotoEvaluator.evaluate(loaded, analysis)
             val variations = ImageEnhancer.buildAutoVariations(analysis)
             val variationThumbs = buildVariationThumbs(loaded, variations)
-            val initialRecipe = EnhancementRecipe()
+            // A photo that already scores well gets a subtle 35% Auto IA polish
+            // instead of a full-strength recipe or no refinement at all.
+            val alreadyOptimized = evaluation.score >= 85 && evaluation.improvements.size <= 3
+            val initialBase = if (alreadyOptimized) evaluation.suggestedRecipe else null
+            val initialRecipe = initialBase?.let { ImageEnhancer.scaleRecipe(it, 0.35f) }
+                ?: EnhancementRecipe()
+            val initialEdited = if (initialBase != null) {
+                ImageEnhancer.applyRecipe(loaded, initialRecipe, faceCount = 0)
+            } else {
+                loaded.copy(Bitmap.Config.ARGB_8888, false)
+            }
             withContext(Dispatchers.Main) {
+                resetStudioHistory(initialRecipe)
                 _state.update {
                     it.copy(
                         isStudioWorking = false,
                         studioOriginalBitmap = loaded,
-                        studioEditedBitmap = loaded.copy(Bitmap.Config.ARGB_8888, false),
+                        studioEditedBitmap = initialEdited,
                         studioRecipe = initialRecipe,
-                        studioPreset = null,
+                        studioPreset = if (initialBase != null) PhotoPreset.AUTO_AI else null,
                         studioEvaluation = evaluation,
                         studioVariations = variations,
                         studioVariationThumbs = variationThumbs,
@@ -286,9 +305,14 @@ import kotlin.math.roundToInt
                         studioOriginalPath = null,
                         studioSceneLabel = analysis.scene.label,
                         studioScore = evaluation.score,
+                        studioBeforeScore = evaluation.score,
+                        studioLiveScore = evaluation.score,
+                        studioAutoBaseRecipe = initialBase,
+                        studioAutoIntensity = if (initialBase != null) 0.35f else 1f,
                         studioFaceCount = 0
                     )
                 }
+                if (initialBase != null) renderStudioPreview(initialRecipe)
             }
         }
     }
@@ -304,6 +328,8 @@ import kotlin.math.roundToInt
                 it.copy(
                     studioRecipe = EnhancementRecipe(),
                     studioPreset = null,
+                    studioAutoBaseRecipe = null,
+                    studioAutoIntensity = 1f,
                     studioSavedFeedback = "Auto IA desligado — mostrando a foto original"
                 )
             }
@@ -319,6 +345,8 @@ import kotlin.math.roundToInt
             it.copy(
                 studioRecipe = suggested,
                 studioPreset = PhotoPreset.AUTO_AI,
+                studioAutoBaseRecipe = suggested,
+                studioAutoIntensity = 1f,
                 studioSavedFeedback = null
             )
         }
@@ -337,7 +365,16 @@ import kotlin.math.roundToInt
         val recipe = base.copy(portraitFx = cur.studioRecipe.portraitFx)
         flushPendingStudioHistory()
         studioHistory.push(recipe)
-        _state.update { it.copy(studioRecipe = recipe, studioPreset = preset, studioSavedFeedback = null) }
+        val autoBase = if (preset == PhotoPreset.AUTO_AI) recipe else null
+        _state.update {
+            it.copy(
+                studioRecipe = recipe,
+                studioPreset = preset,
+                studioAutoBaseRecipe = autoBase,
+                studioAutoIntensity = if (autoBase != null) 1f else 0f,
+                studioSavedFeedback = null
+            )
+        }
         syncHistoryFlags()
         renderStudioPreview(recipe)
         hapticTick()
@@ -379,14 +416,30 @@ import kotlin.math.roundToInt
             studioHistoryCommitJob = null
             pendingStudioHistoryRecipe = null
         }
-        _state.update { it.copy(studioRecipe = recipe, studioPreset = null, studioSavedFeedback = null) }
+        _state.update {
+            it.copy(
+                studioRecipe = recipe,
+                studioPreset = null,
+                studioAutoBaseRecipe = null,
+                studioAutoIntensity = 0f,
+                studioSavedFeedback = null
+            )
+        }
         syncHistoryFlags()
     }
 
     // Slider drags arrive dozens of times per second. Preview immediately, then push a
     // single coalesced undo step after the gesture settles.
     internal fun CameraViewModel.updateStudioRecipe(recipe: EnhancementRecipe) {
-        _state.update { it.copy(studioRecipe = recipe, studioPreset = null, studioSavedFeedback = null) }
+        _state.update {
+            it.copy(
+                studioRecipe = recipe,
+                studioPreset = null,
+                studioAutoBaseRecipe = null,
+                studioAutoIntensity = 0f,
+                studioSavedFeedback = null
+            )
+        }
         pendingStudioHistoryRecipe = recipe
         studioHistoryCommitJob?.cancel()
         studioHistoryCommitJob = viewModelScope.launch {
@@ -399,10 +452,97 @@ import kotlin.math.roundToInt
         renderStudioPreview(recipe)
     }
 
+    internal fun CameraViewModel.toggleStudioWbPicker() {
+        val next = !_state.value.studioWbPicking
+        _state.update { it.copy(studioWbPicking = next) }
+        if (next) showToast("Toque em uma área branca ou cinza da foto")
+        hapticTick()
+    }
+
+    /**
+     * White-balance eyedropper: average a small patch around the tapped neutral point and
+     * neutralize its red/blue and green/magenta cast in the recipe.
+     */
+    internal fun CameraViewModel.applyStudioWbAt(nx: Float, ny: Float) {
+        val cur = _state.value
+        val bmp = cur.studioOriginalBitmap ?: return
+        val cx = (nx.coerceIn(0f, 1f) * (bmp.width - 1)).roundToInt()
+        val cy = (ny.coerceIn(0f, 1f) * (bmp.height - 1)).roundToInt()
+        var sr = 0L
+        var sg = 0L
+        var sb = 0L
+        var n = 0
+        for (dy in -5..5 step 2) {
+            val y = (cy + dy).coerceIn(0, bmp.height - 1)
+            for (dx in -5..5 step 2) {
+                val x = (cx + dx).coerceIn(0, bmp.width - 1)
+                val px = bmp.getPixel(x, y)
+                sr += (px shr 16) and 0xFF
+                sg += (px shr 8) and 0xFF
+                sb += px and 0xFF
+                n++
+            }
+        }
+        if (n == 0) return
+        val r = sr.toFloat() / n
+        val g = sg.toFloat() / n
+        val b = sb.toFloat() / n
+        if (maxOf(r, g, b) < 10f) {
+            _state.update { it.copy(studioWbPicking = false) }
+            showToast("Ponto escuro demais — toque em uma área neutra clara")
+            return
+        }
+        val temp = (-(r - b) / 255f * 0.9f).coerceIn(-0.28f, 0.28f)
+        val tint = ((g - (r + b) / 2f) / 255f * 0.9f).coerceIn(-0.28f, 0.28f)
+        val next = cur.studioRecipe.copy(temperature = temp, tint = tint)
+        _state.update { it.copy(studioWbPicking = false) }
+        commitStudioRecipe(next)
+        renderStudioPreview(next)
+        hapticTick()
+        showToast("Balanço de branco neutralizado")
+    }
+
+    internal fun CameraViewModel.setStudioAutoIntensity(intensity: Float) {
+        val cur = _state.value
+        if (cur.studioOriginalBitmap == null) return
+        val base = cur.studioAutoBaseRecipe
+            ?: cur.studioEvaluation?.suggestedRecipe
+            ?: return
+        val t = intensity.coerceIn(0f, 1f)
+        val scaled = ImageEnhancer.scaleRecipe(base, t)
+        _state.update {
+            it.copy(
+                studioRecipe = scaled,
+                studioPreset = PhotoPreset.AUTO_AI,
+                studioAutoBaseRecipe = base,
+                studioAutoIntensity = t,
+                studioSavedFeedback = null
+            )
+        }
+        pendingStudioHistoryRecipe = scaled
+        studioHistoryCommitJob?.cancel()
+        studioHistoryCommitJob = viewModelScope.launch {
+            delay(450L)
+            val pending = pendingStudioHistoryRecipe
+            pendingStudioHistoryRecipe = null
+            if (pending != null) studioHistory.push(pending)
+            syncHistoryFlags()
+        }
+        renderStudioPreview(scaled)
+    }
+
     internal fun CameraViewModel.undoStudioRecipe() {
         flushPendingStudioHistory()
         val prev = studioHistory.undo() ?: return
-        _state.update { it.copy(studioRecipe = prev, studioPreset = null, studioSavedFeedback = null) }
+        _state.update {
+            it.copy(
+                studioRecipe = prev,
+                studioPreset = null,
+                studioAutoBaseRecipe = null,
+                studioAutoIntensity = 0f,
+                studioSavedFeedback = null
+            )
+        }
         syncHistoryFlags()
         renderStudioPreview(prev)
     }
@@ -410,7 +550,15 @@ import kotlin.math.roundToInt
     internal fun CameraViewModel.redoStudioRecipe() {
         flushPendingStudioHistory()
         val next = studioHistory.redo() ?: return
-        _state.update { it.copy(studioRecipe = next, studioPreset = null, studioSavedFeedback = null) }
+        _state.update {
+            it.copy(
+                studioRecipe = next,
+                studioPreset = null,
+                studioAutoBaseRecipe = null,
+                studioAutoIntensity = 0f,
+                studioSavedFeedback = null
+            )
+        }
         syncHistoryFlags()
         renderStudioPreview(next)
     }
@@ -543,6 +691,8 @@ import kotlin.math.roundToInt
             it.copy(
                 studioRecipe = EnhancementRecipe(),
                 studioPreset = null,
+                studioAutoBaseRecipe = null,
+                studioAutoIntensity = 0f,
                 studioSavedFeedback = "Ajustes redefinidos",
                 studioLutName = null,
                 studioCropRatio = null,
@@ -562,10 +712,11 @@ import kotlin.math.roundToInt
         val r = cur.studioRecipe
         val next: EnhancementRecipe = when (command) {
             "Salvar céu" -> r.copy(highlights = (r.highlights - 0.20f).coerceIn(-0.5f, 0.5f), clarity = (r.clarity + 0.12f).coerceIn(-0.5f, 0.5f), temperature = (r.temperature - 0.05f).coerceIn(-0.45f, 0.45f))
-            "Pele mais natural" -> r.copy(saturation = (r.saturation - 0.08f).coerceIn(-1f, 0.45f), vibrance = (r.vibrance - 0.12f).coerceIn(-0.4f, 0.45f), clarity = (r.clarity - 0.10f).coerceIn(-0.5f, 0.5f), hueTarget = -0.86f, hueSat = -0.10f)
-            "Mais cara de cinema" -> r.copy(contrast = (r.contrast + 0.12f).coerceIn(-0.45f, 0.45f), grain = (r.grain + 0.14f).coerceIn(0f, 0.45f), vignette = (r.vignette + 0.12f).coerceIn(0f, 0.55f), temperature = (r.temperature + 0.06f).coerceIn(-0.45f, 0.45f), hueTarget = -0.84f, hueLum = (r.hueLum - 0.08f).coerceIn(-0.5f, 0.5f))
-            "Comida apetitosa" -> r.copy(exposureEv = (r.exposureEv + 0.08f).coerceIn(-1f, 1f), vibrance = (r.vibrance + 0.14f).coerceIn(-0.4f, 0.45f), temperature = (r.temperature + 0.12f).coerceIn(-0.45f, 0.45f), clarity = (r.clarity + 0.10f).coerceIn(-0.5f, 0.5f), hueTarget = -0.84f, hueSat = 0.10f)
-            "Corrigir foto amarelada" -> r.copy(temperature = (r.temperature - 0.22f).coerceIn(-0.45f, 0.45f), tint = (r.tint + 0.04f).coerceIn(-0.45f, 0.45f))
+            "Pele natural", "Pele mais natural" -> r.copy(saturation = (r.saturation - 0.08f).coerceIn(-1f, 0.45f), vibrance = (r.vibrance - 0.12f).coerceIn(-0.4f, 0.45f), clarity = (r.clarity - 0.10f).coerceIn(-0.5f, 0.5f), hueTarget = -0.86f, hueSat = -0.10f)
+            "Mais cinema", "Mais cara de cinema" -> r.copy(contrast = (r.contrast + 0.12f).coerceIn(-0.45f, 0.45f), grain = (r.grain + 0.14f).coerceIn(0f, 0.45f), vignette = (r.vignette + 0.12f).coerceIn(0f, 0.55f), temperature = (r.temperature + 0.06f).coerceIn(-0.45f, 0.45f), hueTarget = -0.84f, hueLum = (r.hueLum - 0.08f).coerceIn(-0.5f, 0.5f))
+            "Comida viva", "Comida apetitosa" -> r.copy(exposureEv = (r.exposureEv + 0.08f).coerceIn(-1f, 1f), vibrance = (r.vibrance + 0.14f).coerceIn(-0.4f, 0.45f), temperature = (r.temperature + 0.12f).coerceIn(-0.45f, 0.45f), clarity = (r.clarity + 0.10f).coerceIn(-0.5f, 0.5f), hueTarget = -0.84f, hueSat = 0.10f)
+            "Tirar amarelão", "Corrigir foto amarelada" -> r.copy(temperature = (r.temperature - 0.22f).coerceIn(-0.45f, 0.45f), tint = (r.tint + 0.04f).coerceIn(-0.45f, 0.45f))
+            "Tirar névoa" -> r.copy(dehaze = (r.dehaze + 0.22f).coerceIn(0f, 0.7f), clarity = (r.clarity + 0.08f).coerceIn(-0.5f, 0.5f), contrast = (r.contrast + 0.06f).coerceIn(-0.45f, 0.45f), highlights = (r.highlights - 0.08f).coerceIn(-0.5f, 0.5f))
             "Céu mais azul" -> r.copy(hueTarget = 0.20f, hueSat = (r.hueSat + 0.18f).coerceIn(-0.5f, 0.5f), temperature = (r.temperature - 0.04f).coerceIn(-0.45f, 0.45f))
             "Verde mais vivo" -> r.copy(hueTarget = -0.38f, hueSat = (r.hueSat + 0.20f).coerceIn(-0.5f, 0.5f), vibrance = (r.vibrance + 0.08f).coerceIn(-0.4f, 0.45f))
             else -> r
@@ -709,12 +860,11 @@ import kotlin.math.roundToInt
         studioRenderJob = viewModelScope.launch(Dispatchers.IO) {
             delay(35L) // small debounce for buttery smooth sliders on Helio G99
             val snap = _state.value
-            var src = orig
             val needsGeometry = snap.studioMirror || abs(snap.studioKeystone) > 0.001f ||
                 snap.studioCropRatio != null || snap.studioQuarterTurns != 0 ||
                 abs(snap.studioStraightenDegrees) > 0.01f
-            if (needsGeometry) {
-                src = runCatching {
+            val src = if (needsGeometry) {
+                runCatching {
                     GeometryEditor.apply(
                         orig,
                         GeometrySpec(
@@ -726,30 +876,59 @@ import kotlin.math.roundToInt
                         )
                     )
                 }.getOrDefault(orig)
+            } else {
+                orig
             }
-            var rendered = ImageEnhancer.applyRecipe(
-                source = src,
-                recipe = recipe,
-                faceCount = snap.studioFaceCount,
-                onPortraitFallback = {
-                    val now = System.currentTimeMillis()
-                    if (now - lastPortraitWarnMs > 8000L) {
-                        lastPortraitWarnMs = now
-                        showToast("Sem rosto detectado — desfoque de retrato não aplicado")
+            var rendered = try {
+                ImageEnhancer.applyRecipe(
+                    source = src,
+                    recipe = recipe,
+                    faceCount = snap.studioFaceCount,
+                    onPortraitFallback = {
+                        val now = System.currentTimeMillis()
+                        if (now - lastPortraitWarnMs > 8000L) {
+                            lastPortraitWarnMs = now
+                            showToast("Sem rosto detectado — desfoque de retrato não aplicado")
+                        }
                     }
-                }
-            )
+                )
+            } finally {
+                if (src !== orig && !src.isRecycled) src.recycle()
+            }
             studioLut?.let { lut ->
                 val withLut = runCatching { CubeLutProcessor.apply(rendered, lut) }.getOrNull()
                 if (withLut != null) { if (withLut !== rendered) rendered.recycle(); rendered = withLut }
             }
+            val liveScore = runCatching {
+                val maxDim = maxOf(rendered.width, rendered.height)
+                val sample = if (maxDim > 640) {
+                    val scale = 640f / maxDim
+                    Bitmap.createScaledBitmap(
+                        rendered,
+                        (rendered.width * scale).roundToInt().coerceAtLeast(1),
+                        (rendered.height * scale).roundToInt().coerceAtLeast(1),
+                        true
+                    )
+                } else rendered
+                try {
+                    PhotoEvaluator.evaluate(sample).score
+                } finally {
+                    if (sample !== rendered) sample.recycle()
+                }
+            }.getOrNull()
             val hist = runCatching { StudioInspector.histogram(rendered) }.getOrNull()
+            val exifSummary = if (_state.value.studioExif.isEmpty()) {
+                StudioInspector.exifSummary(snap.studioOriginalPath)
+            } else {
+                null
+            }
             withContext(Dispatchers.Main) {
                 _state.update {
                     it.copy(
                         studioEditedBitmap = rendered,
+                        studioLiveScore = liveScore ?: it.studioBeforeScore,
                         studioHistogram = hist,
-                        studioExif = if (it.studioExif.isEmpty()) StudioInspector.exifSummary(it.studioOriginalPath) else it.studioExif
+                        studioExif = if (it.studioExif.isEmpty()) exifSummary.orEmpty() else it.studioExif
                     )
                 }
                 scheduleStudioAutoSave()

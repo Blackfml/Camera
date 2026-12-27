@@ -8,13 +8,14 @@ import kotlin.math.roundToInt
 
 /** Lightweight multi-frame fusion for HDR+ / Night (Helio G99 friendly). */
 object MultiFrameProcessor {
+    private const val INV_255 = 1f / 255f
     enum class Mode { HDR_PLUS, NIGHT }
 
     /**
-     * Fuses frames (same dimensions) using Mertens-style luminance weights or
-     * temporal average. Small handheld translations are estimated on luminance
-     * grids and compensated before fusion; NIGHT also down-weights moving pixels
-     * against the reference frame to reduce ghosting.
+     * Fuses frames (same dimensions) using linear-light Mertens-style luminance
+     * weights or temporal averaging. Small handheld translations are estimated on
+     * luminance grids and compensated before fusion; NIGHT down-weights moving
+     * pixels against the reference frame to reduce ghosting.
      */
     fun fuse(frames: List<Bitmap>, mode: Mode): Bitmap {
         if (frames.isEmpty()) error("Nenhum frame para fusão")
@@ -34,58 +35,110 @@ object MultiFrameProcessor {
             gw = max(1, (w * gh / h))
         }
         val refGrid = lumaGrid(frames[0], gw, gh)
+        val maxShift = FrameAligner.adaptiveMaxShift(gw, gh)
         val shifts = Array(n) { i ->
             if (i == 0) 0 to 0 else {
-                val (dx, dy) = FrameAligner.estimateShift(refGrid, lumaGrid(frames[i], gw, gh), gw, gh, 2)
+                val (dx, dy) = FrameAligner.estimateShift(
+                    refGrid,
+                    lumaGrid(frames[i], gw, gh),
+                    gw,
+                    gh,
+                    maxShift
+                )
                 (dx.toFloat() * w / gw).roundToInt() to (dy.toFloat() * h / gh).roundToInt()
             }
         }
 
         val pix = Array(n) { IntArray(w) }
+        val outRow = IntArray(w)
+        val refScratch = IntArray(w)
+        val linLut = FrameFusionMath.SRGB8_TO_LINEAR_LUT
+        var refPrev = FloatArray(w)
+        var refCurr = FloatArray(w)
+        var refNext = FloatArray(w)
+
+        fun fillRefRow(row: Int, target: FloatArray) {
+            frames[0].getPixels(refScratch, 0, w, 0, row.coerceIn(0, h - 1), w, 1)
+            for (x in 0 until w) {
+                val p = refScratch[x]
+                val r = linLut[(p shr 16) and 0xFF]
+                val g = linLut[(p shr 8) and 0xFF]
+                val b = linLut[p and 0xFF]
+                target[x] = 0.2126f * r + 0.7152f * g + 0.0722f * b
+            }
+        }
+        fillRefRow(0, refPrev)
+        fillRefRow(0, refCurr)
+        fillRefRow(min(1, h - 1), refNext)
+
         for (y in 0 until h) {
             for (i in 0 until n) {
                 val sy = (y + shifts[i].second).coerceIn(0, h - 1)
                 frames[i].getPixels(pix[i], 0, w, 0, sy, w, 1)
             }
-            val row = IntArray(w)
             for (x in 0 until w) {
-                var rr = 0f; var gg = 0f; var bb = 0f; var sw = 0f
                 val refSrc = pix[0][x]
-                val refR = ((refSrc shr 16) and 0xFF) / 255f
-                val refG = ((refSrc shr 8) and 0xFF) / 255f
-                val refB = (refSrc and 0xFF) / 255f
+                val refR = ((refSrc shr 16) and 0xFF) * INV_255
+                val refG = ((refSrc shr 8) and 0xFF) * INV_255
+                val refB = (refSrc and 0xFF) * INV_255
+                var rr = 0f
+                var gg = 0f
+                var bb = 0f
+                var sw = 0f
                 for (i in 0 until n) {
                     val sx = if (i == 0) x else (x + shifts[i].first).coerceIn(0, w - 1)
                     val p = pix[i][sx]
-                    val r = ((p shr 16) and 0xFF) / 255f
-                    val g = ((p shr 8) and 0xFF) / 255f
-                    val b = (p and 0xFF) / 255f
+                    val r8 = (p shr 16) and 0xFF
+                    val g8 = (p shr 8) and 0xFF
+                    val b8 = p and 0xFF
+                    val rL = linLut[r8]
+                    val gL = linLut[g8]
+                    val bL = linLut[b8]
                     val wt = when (mode) {
                         Mode.NIGHT -> {
-                            if (i == 0) 1f else {
-                                val diff = (abs(r - refR) + abs(g - refG) + abs(b - refB)) / 3f
-                                (1f / (1f + diff * 8f)).coerceAtLeast(0.08f)
-                            }
+                            if (i == 0) 1f else FrameFusionMath.nightMotionWeight(
+                                r8 * INV_255, g8 * INV_255, b8 * INV_255,
+                                refR, refG, refB
+                            )
                         }
-                        Mode.HDR_PLUS -> {
-                            // Favor well-exposed pixels: penalize clipping and crushed shadows.
-                            val lum = 0.299f * r + 0.587f * g + 0.114f * b
-                            val well = 1f - max(0f, abs(lum - 0.5f) * 1.6f)
-                            well * well + 0.04f
-                        }
+                        Mode.HDR_PLUS -> FrameFusionMath.hdrWeightFromLinearLum(
+                            0.2126f * rL + 0.7152f * gL + 0.0722f * bL
+                        )
                     }
-                    rr += r * wt; gg += g * wt; bb += b * wt; sw += wt
+                    rr += rL * wt
+                    gg += gL * wt
+                    bb += bL * wt
+                    sw += wt
                 }
-                val ri = (rr / sw * 255f + 0.5f).toInt().coerceIn(0, 255)
-                val gi = (gg / sw * 255f + 0.5f).toInt().coerceIn(0, 255)
-                val bi = (bb / sw * 255f + 0.5f).toInt().coerceIn(0, 255)
-                row[x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+                var fr = if (sw > 1e-6f) rr / sw else 0f
+                var fg = if (sw > 1e-6f) gg / sw else 0f
+                var fb = if (sw > 1e-6f) bb / sw else 0f
+
+                if (mode == Mode.HDR_PLUS) {
+                    val xl = max(0, x - 1)
+                    val xr = min(w - 1, x + 1)
+                    val localAvg =
+                        (refCurr[xl] + refCurr[xr] + refPrev[x] + refNext[x]) * 0.25f
+                    val detail = refCurr[x] - localAvg
+                    fr = FrameFusionMath.preserveMicroContrast(fr, detail)
+                    fg = FrameFusionMath.preserveMicroContrast(fg, detail)
+                    fb = FrameFusionMath.preserveMicroContrast(fb, detail)
+                }
+
+                val ri = FrameFusionMath.softHighlightSrgb8(fr)
+                val gi = FrameFusionMath.softHighlightSrgb8(fg)
+                val bi = FrameFusionMath.softHighlightSrgb8(fb)
+                outRow[x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
             }
-            out.setPixels(row, 0, w, 0, y, w, 1)
+            out.setPixels(outRow, 0, w, 0, y, w, 1)
+            val recycled = refPrev
+            refPrev = refCurr
+            refCurr = refNext
+            refNext = recycled
+            fillRefRow(min(y + 2, h - 1), refNext)
         }
         return out
     }
-
 
     /**
      * Streaming light-trail accumulator: frames are aligned to the first frame
@@ -97,6 +150,7 @@ object MultiFrameProcessor {
         private val h = accumulator.height
         private val gw: Int
         private val gh: Int
+        private val maxShift: Int
         private val referenceGrid: FloatArray
 
         init {
@@ -107,13 +161,18 @@ object MultiFrameProcessor {
                 gh = 120
                 gw = max(1, (w * gh / h))
             }
+            maxShift = FrameAligner.adaptiveMaxShift(gw, gh)
             referenceGrid = MultiFrameProcessor.lumaGrid(accumulator, gw, gh)
         }
 
         fun add(frame: Bitmap): Boolean {
             if (frame.width != w || frame.height != h) return false
             val (dx, dy) = FrameAligner.estimateShift(
-                referenceGrid, MultiFrameProcessor.lumaGrid(frame, gw, gh), gw, gh, 3
+                referenceGrid,
+                MultiFrameProcessor.lumaGrid(frame, gw, gh),
+                gw,
+                gh,
+                maxShift
             )
             val shiftX = (dx.toFloat() * w / gw).roundToInt()
             val shiftY = (dy.toFloat() * h / gh).roundToInt()
@@ -214,5 +273,15 @@ internal object FrameAligner {
             }
         }
         return bestX to bestY
+    }
+
+    fun adaptiveMaxShift(gw: Int, gh: Int): Int {
+        val minDim = min(gw, gh)
+        return when {
+            minDim >= 140 -> 5
+            minDim >= 80 -> 4
+            minDim >= 40 -> 3
+            else -> 2
+        }
     }
 }

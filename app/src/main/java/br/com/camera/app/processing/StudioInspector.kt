@@ -3,6 +3,8 @@ package br.com.camera.app.processing
 import android.graphics.Bitmap
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
+import java.util.Locale
+import kotlin.math.roundToLong
 
 data class RgbHistogram(val r: IntArray, val g: IntArray, val b: IntArray)
 
@@ -25,6 +27,27 @@ object StudioInspector {
         return RgbHistogram(r, g, b)
     }
 
+    fun formatRational(value: Double, maxDecimals: Int = 2): String {
+        if (!value.isFinite()) return ""
+        val decimals = maxDecimals.coerceIn(0, 6)
+        val formatted = String.format(Locale.US, "%.${decimals}f", value)
+        val trimmed = if (formatted.contains('.')) {
+            formatted.trimEnd('0').trimEnd('.')
+        } else {
+            formatted
+        }
+        return if (trimmed == "-0") "0" else trimmed
+    }
+
+    fun formatExposureTime(seconds: Double): String {
+        if (!seconds.isFinite() || seconds <= 0.0) return ""
+        if (seconds < 1.0) {
+            val denominator = (1.0 / seconds).roundToLong().coerceAtLeast(1L)
+            return "1/${denominator}s"
+        }
+        return "${formatRational(seconds)}s"
+    }
+
     fun exifSummary(path: String?): List<Pair<String, String>> {
         val out = mutableListOf<Pair<String, String>>()
         if (path != null) runCatching {
@@ -32,12 +55,18 @@ object StudioInspector {
             if (file.exists()) {
                 val e = ExifInterface(path)
                 e.getAttribute(ExifInterface.TAG_MODEL)?.let { out += "Câmera" to it }
-                e.getAttribute(ExifInterface.TAG_F_NUMBER)?.let { out += "Abertura" to "f/$it" }
+                e.getAttributeDouble(ExifInterface.TAG_F_NUMBER, Double.NaN)
+                    .takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { out += "Abertura" to "f/${formatRational(it)}" }
                 e.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.let { out += "ISO" to it }
-                e.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)?.let { out += "Exposição" to "${it}s" }
-                e.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)?.let { out += "Focal" to it }
+                e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, Double.NaN)
+                    .takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { out += "Exposição" to formatExposureTime(it) }
+                e.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, Double.NaN)
+                    .takeIf { it.isFinite() && it > 0.0 }
+                    ?.let { out += "Focal" to "${formatRational(it)} mm" }
                 e.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)?.let { out += "Data" to it }
-                e.latLong?.let { out += "GPS" to "%.4f, %.4f".format(it[0], it[1]) }
+                e.latLong?.let { out += "GPS" to "%.4f, %.4f".format(Locale.US, it[0], it[1]) }
             }
         }
         return out

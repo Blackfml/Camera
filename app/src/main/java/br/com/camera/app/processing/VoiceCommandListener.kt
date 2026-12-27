@@ -21,12 +21,17 @@ class VoiceCommandListener(
     private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var active = false
+    private var lastCommand: String? = null
+    private var lastCommandAt = 0L
+    private val commandCooldownMs = 1200L
 
     fun start() {
         if (active) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) return
         active = true
+        lastCommand = null
+        lastCommandAt = 0L
         main.post {
             val r = SpeechRecognizer.createSpeechRecognizer(context)
             recognizer = r
@@ -36,7 +41,17 @@ class VoiceCommandListener(
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
-                override fun onError(error: Int) { scheduleRestart() }
+                override fun onError(error: Int) {
+                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
+                        error == SpeechRecognizer.ERROR_AUDIO ||
+                        error == SpeechRecognizer.ERROR_CLIENT
+                    ) {
+                        active = false
+                        main.removeCallbacks(restartRunnable)
+                        return
+                    }
+                    scheduleRestart()
+                }
                 override fun onResults(results: Bundle?) { handle(results); scheduleRestart() }
                 override fun onPartialResults(partialResults: Bundle?) { handle(partialResults, partial = true) }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -67,6 +82,10 @@ class VoiceCommandListener(
             else -> null
         } ?: return
         if (partial && cmd == "photo" && text.length < 6) return
+        val now = System.currentTimeMillis()
+        if (cmd == lastCommand && now - lastCommandAt < commandCooldownMs) return
+        lastCommand = cmd
+        lastCommandAt = now
         main.post { onCommand(cmd) }
     }
 
@@ -80,6 +99,8 @@ class VoiceCommandListener(
 
     fun stop() {
         active = false
+        lastCommand = null
+        lastCommandAt = 0L
         main.removeCallbacks(restartRunnable)
         main.post {
             runCatching { recognizer?.destroy() }

@@ -43,7 +43,7 @@ object CubeLutParser {
         val size = if (is3d) size3d else size1d
         require(size in 1..64) { "LUT size inválido (use 1..64)" }
         val expected = if (is3d) size * size * size else size
-        require(values.size >= expected) { "LUT incompleta: esperado $expected, encontrado ${values.size}" }
+        require(values.size >= expected * 3) { "LUT incompleta: esperado ${expected * 3}, encontrado ${values.size}" }
         val r = FloatArray(expected) { values[it * 3] }
         val g = FloatArray(expected) { values[it * 3 + 1] }
         val b = FloatArray(expected) { values[it * 3 + 2] }

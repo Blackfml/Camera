@@ -31,17 +31,102 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import br.com.camera.app.model.FipStyle
 import br.com.camera.app.model.ManualSettings
 import br.com.camera.app.model.PhotoPreset
 import br.com.camera.app.model.WhiteBalanceMode
 import br.com.camera.app.ui.theme.CameraColors
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class ProTab(val label: String) {
     EV("EV"),
     ISO("ISO"),
     SHUTTER("VEL"),
-    WB("WB")
+    WB("WB"),
+    FOCUS("FOCO"),
+    KELVIN("K")
+}
+
+@Composable
+fun FipStyleBar(
+    selectedStyle: FipStyle,
+    onSelect: (FipStyle) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hint = when (selectedStyle) {
+        FipStyle.DEFAULT -> "Natural equilibrado"
+        FipStyle.RICH_CONTRAST -> "Contraste e definição"
+        FipStyle.WARM -> "Luz e pele mais quentes"
+        FipStyle.COOL -> "Brancos frios e céu limpo"
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0x990A0D12))
+            .padding(vertical = 6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(CameraColors.Amber)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "FIP · ${selectedStyle.label}",
+                    color = Color(0xFF140D00),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "HDR computacional · $hint",
+                color = CameraColors.TextSecondary,
+                fontSize = 10.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FipStyle.entries.forEach { style ->
+                val isSelected = style == selectedStyle
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) CameraColors.Amber else CameraColors.SurfaceElevated)
+                        .border(
+                            width = 0.8.dp,
+                            color = if (isSelected) CameraColors.Amber else CameraColors.GlassBorder,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onSelect(style) }
+                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = style.label,
+                        color = if (isSelected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -53,8 +138,8 @@ fun PresetCarouselBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xD80A0D12))
-            .padding(vertical = 8.dp)
+            .background(Color(0x990A0D12))
+            .padding(vertical = 6.dp)
     ) {
         Row(
             modifier = Modifier
@@ -75,22 +160,25 @@ fun PresetCarouselBar(
                             shape = RoundedCornerShape(12.dp)
                         )
                         .clickable { onSelect(preset) }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .padding(horizontal = 11.dp, vertical = 5.dp)
                 ) {
                     Text(
                         text = preset.label,
                         color = if (isSelected) Color(0xFF140D00) else CameraColors.TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             text = selectedPreset.subtitle,
             color = CameraColors.TextSecondary,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
+            maxLines = 1,
             modifier = Modifier.padding(horizontal = 14.dp)
         )
     }
@@ -106,6 +194,8 @@ fun ProControlsBar(
     onIsoChange: (Int?) -> Unit,
     onShutterChange: (Long?) -> Unit,
     onWbChange: (WhiteBalanceMode) -> Unit,
+    onFocusChange: (Float?) -> Unit,
+    onKelvinChange: (Int?) -> Unit,
     onReset: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -115,12 +205,16 @@ fun ProControlsBar(
     val evDisplay = String.format("%+.1f", evValue)
     val isoDisplay = manual.iso?.toString() ?: "AUTO"
     val shutterDisplay = manual.shutterSpeedNs?.let { formatShutter(it) } ?: "AUTO"
+    val focusDisplay = manual.manualFocus?.let { d ->
+        if (d <= 0.005f) "∞" else String.format("%.2fm", 1f / d)
+    } ?: "AUTO"
+    val kelvinDisplay = manual.kelvin?.let { "${it}K" } ?: "AUTO"
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xDC090C11))
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(Color(0x990A0D12))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -133,7 +227,14 @@ fun ProControlsBar(
                     ProMetricChip("ISO", isoDisplay, activeTab == ProTab.ISO) { activeTab = ProTab.ISO }
                     ProMetricChip("VEL", shutterDisplay, activeTab == ProTab.SHUTTER) { activeTab = ProTab.SHUTTER }
                 }
-                ProMetricChip("WB", manual.wbMode.label, activeTab == ProTab.WB) { activeTab = ProTab.WB }
+                ProMetricChip(
+                    "WB",
+                    if (manual.kelvin != null) kelvinDisplay else manual.wbMode.label,
+                    activeTab == ProTab.WB || activeTab == ProTab.KELVIN
+                ) { activeTab = ProTab.WB }
+                if (supportsManualSensor) {
+                    ProMetricChip("FOCO", focusDisplay, activeTab == ProTab.FOCUS) { activeTab = ProTab.FOCUS }
+                }
             }
             TextButton(onClick = onReset) {
                 Text("AUTO", color = CameraColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -211,8 +312,78 @@ fun ProControlsBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     WhiteBalanceMode.entries.forEach { wb ->
-                        ChoicePill(wb.label, manual.wbMode == wb) { onWbChange(wb) }
+                        ChoicePill(
+                            wb.label,
+                            manual.kelvin == null && manual.wbMode == wb
+                        ) { onWbChange(wb) }
                     }
+                    if (supportsManualSensor) {
+                        ChoicePill("KELVIN", manual.kelvin != null) { activeTab = ProTab.KELVIN }
+                    }
+                }
+            }
+
+            ProTab.FOCUS -> {
+                if (manual.manualFocusMax <= 0f) {
+                    Text("Foco manual indisponível nesta lente", color = CameraColors.TextSecondary, fontSize = 11.sp)
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ChoicePill("AUTO", manual.manualFocus == null) { onFocusChange(null) }
+                        Spacer(Modifier.width(8.dp))
+                        Slider(
+                            value = (manual.manualFocus ?: 0f).coerceIn(0f, manual.manualFocusMax),
+                            onValueChange = { onFocusChange(it) },
+                            valueRange = 0f..manual.manualFocusMax,
+                            colors = SliderDefaults.colors(
+                                thumbColor = CameraColors.Amber,
+                                activeTrackColor = CameraColors.Amber,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            focusDisplay,
+                            color = CameraColors.Amber,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.width(58.dp)
+                        )
+                    }
+                }
+            }
+
+            ProTab.KELVIN -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    ChoicePill("AUTO", manual.kelvin == null) { onKelvinChange(null) }
+                    Spacer(Modifier.width(8.dp))
+                    Slider(
+                        value = (manual.kelvin ?: 5500).toFloat(),
+                        onValueChange = { raw ->
+                            if (abs(raw - (manual.kelvin ?: 5500)) >= 50f) {
+                                onKelvinChange((raw / 100f).roundToInt() * 100)
+                            }
+                        },
+                        valueRange = 2000f..8000f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = CameraColors.Amber,
+                            activeTrackColor = CameraColors.Amber,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        kelvinDisplay,
+                        color = CameraColors.Amber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.width(50.dp)
+                    )
                 }
             }
         }

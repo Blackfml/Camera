@@ -12,6 +12,13 @@ import br.com.camera.app.processing.VoiceCommandListener
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+internal fun surfaceRotationForOrientationDegrees(degrees: Int): Int = when (normalizedOrientationDegrees(degrees)) {
+    90 -> Surface.ROTATION_270
+    180 -> Surface.ROTATION_180
+    270 -> Surface.ROTATION_90
+    else -> Surface.ROTATION_0
+}
+
     internal fun CameraViewModel.startSensors() {
         levelSensor.start()
         ensureOrientationListener()?.enable()
@@ -30,14 +37,9 @@ import kotlinx.coroutines.launch
         orientationListener = object : android.view.OrientationEventListener(ctx) {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
-                val deg = ((orientation + 45) / 90 * 90) % 360
+                val deg = stableOrientationDegrees(orientation, _state.value.deviceOrientationDegrees)
                 if (deg == _state.value.deviceOrientationDegrees) return
-                val surfaceRotation = when (deg) {
-                    90 -> android.view.Surface.ROTATION_270
-                    180 -> android.view.Surface.ROTATION_180
-                    270 -> android.view.Surface.ROTATION_90
-                    else -> android.view.Surface.ROTATION_0
-                }
+                val surfaceRotation = surfaceRotationForOrientationDegrees(deg)
                 _state.update { it.copy(deviceOrientationDegrees = deg) }
                 cameraController.setTargetRotation(surfaceRotation)
             }

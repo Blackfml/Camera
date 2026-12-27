@@ -10,7 +10,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -89,6 +93,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -111,7 +117,8 @@ private enum class StudioTab(val label: String) {
     LIGHT("Luz"),
     COLOR("Cor"),
     HSL("HSL"),
-    DETAIL("Detalhe")
+    DETAIL("Detalhe"),
+    CROP("Cortar")
 }
 
 @Composable
@@ -136,6 +143,8 @@ fun StudioScreen(
     var showInfo by remember { mutableStateOf(false) }
     var previewZoom by remember { mutableFloatStateOf(1f) }
     var previewPan by remember { mutableStateOf(Offset.Zero) }
+    var showOriginal by remember { mutableStateOf(false) }
+    var panelCollapsed by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
 
     BackHandler(enabled = fullscreenPreview) { fullscreenPreview = false }
@@ -177,6 +186,15 @@ fun StudioScreen(
                 modifier = Modifier.weight(1f)
             )
             HeaderIcon(
+                icon = Icons.Rounded.PhotoLibrary,
+                description = "Importar foto",
+                tint = CameraColors.TextPrimary
+            ) {
+                galleryPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }
+            HeaderIcon(
                 icon = if (fullscreenPreview) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                 description = if (fullscreenPreview) "Sair da tela cheia" else "Tela cheia",
                 tint = if (fullscreenPreview) CameraColors.Amber else CameraColors.TextPrimary
@@ -187,30 +205,6 @@ fun StudioScreen(
                 tint = CameraColors.TextPrimary,
                 onClick = viewModel::shareStudioPhoto
             )
-        }
-
-        // Scrollable tool strip keeps every action reachable on narrow screens.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            StudioToolChip("Foto", Icons.Rounded.PhotoLibrary) {
-                galleryPicker.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            }
-            StudioToolChip("Endireitar", Icons.Rounded.Straighten) { viewModel.autoLevelStudioPhoto() }
-            StudioToolChip("Girar", Icons.Rounded.Rotate90DegreesCcw) { viewModel.rotateStudioOriginalClockwise() }
-            StudioToolChip("Colagem", Icons.Rounded.Collections) { viewModel.shareStudioCollage() }
-            StudioToolChip("Antes/depois", Icons.AutoMirrored.Rounded.CompareArrows, selected = compareEnabled) {
-                compareEnabled = !compareEnabled
-            }
-            StudioToolChip("Info", Icons.Rounded.Info, selected = showInfo) { showInfo = !showInfo }
-            StudioToolChip("Resetar", Icons.Rounded.Refresh) { viewModel.resetStudioRecipe() }
         }
 
         // Photo Before/After Interactive Canvas (large, + fullscreen mode)
@@ -230,8 +224,37 @@ fun StudioScreen(
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(compareEnabled) {
-                            detectTransformGestures { centroid, pan, zoomChange, _ ->
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                showOriginal = true
+                                try {
+                                    waitForUpOrCancellation()
+                                } finally {
+                                    showOriginal = false
+                                }
+                            }
+                        }
+                        .then(
+                            if (state.studioWbPicking) Modifier.pointerInput(orig, edited) {
+                                detectTapGestures { offset ->
+                                    val viewW = size.width.toFloat().coerceAtLeast(1f)
+                                    val viewH = size.height.toFloat().coerceAtLeast(1f)
+                                    val scale = minOf(viewW / orig.width, viewH / orig.height)
+                                    val dispW = orig.width * scale
+                                    val dispH = orig.height * scale
+                                    val left = (viewW - dispW) / 2f
+                                    val top = (viewH - dispH) / 2f
+                                    val nx = (offset.x - left) / dispW
+                                    val ny = (offset.y - top) / dispH
+                                    if (nx in 0f..1f && ny in 0f..1f) {
+                                        viewModel.applyStudioWbAt(nx, ny)
+                                    }
+                                }
+                            } else Modifier
+                        )
+                        .pointerInput(compareEnabled, state.studioWbPicking) {
+                            if (!state.studioWbPicking) detectTransformGestures { centroid, pan, zoomChange, _ ->
                                 when {
                                     zoomChange != 1f -> {
                                         previewZoom = (previewZoom * zoomChange).coerceIn(1f, 6f)
@@ -257,10 +280,10 @@ fun StudioScreen(
                     val density = LocalDensity.current
                     val widthPx = with(density) { maxWidth.toPx() }
 
-                    // Edited (full layer underneath)
+                    // Hold anywhere on the photo to inspect the untouched original.
                     Image(
-                        bitmap = edited.asImageBitmap(),
-                        contentDescription = "Depois",
+                        bitmap = (if (showOriginal) orig else edited).asImageBitmap(),
+                        contentDescription = if (showOriginal) "Original" else "Depois",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             scaleX = previewZoom; scaleY = previewZoom
@@ -269,7 +292,7 @@ fun StudioScreen(
                     )
 
                     // Original clipped to left side when split enabled
-                    if (compareEnabled) {
+                    if (compareEnabled && !showOriginal) {
                         Image(
                             bitmap = orig.asImageBitmap(),
                             contentDescription = "Antes",
@@ -339,6 +362,50 @@ fun StudioScreen(
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
+
+                    if (showOriginal) {
+                        Text(
+                            text = "ORIGINAL",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 10.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(CameraColors.GlassPill)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xB3000000))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StudioCornerButton(Icons.Rounded.Info, "Info", active = showInfo) { showInfo = !showInfo }
+                    StudioCornerButton(
+                        Icons.AutoMirrored.Rounded.CompareArrows,
+                        "Antes e depois",
+                        active = compareEnabled
+                    ) { compareEnabled = !compareEnabled }
+                    StudioCornerButton(
+                        Icons.AutoMirrored.Rounded.Undo,
+                        "Desfazer",
+                        enabled = state.studioCanUndo
+                    ) { viewModel.undoStudioRecipe() }
+                    StudioCornerButton(
+                        Icons.AutoMirrored.Rounded.Redo,
+                        "Refazer",
+                        enabled = state.studioCanRedo
+                    ) { viewModel.redoStudioRecipe() }
+                    StudioCornerButton(Icons.Rounded.Refresh, "Redefinir") { viewModel.resetStudioRecipe() }
                 }
             }
 
@@ -358,9 +425,11 @@ fun StudioScreen(
             // Compact Evaluation Bar + 1-Tap Auto IA (expandable details)
             val evaluation = state.studioEvaluation
             if (evaluation != null) {
+                val displayedScore = if (state.studioLiveScore > 0) state.studioLiveScore else evaluation.score
+                val beforeScore = if (state.studioBeforeScore > 0) state.studioBeforeScore else evaluation.score
                 val scoreColor = when {
-                    evaluation.score >= 88 -> CameraColors.Emerald
-                    evaluation.score >= 72 -> CameraColors.Amber
+                    displayedScore >= 88 -> CameraColors.Emerald
+                    displayedScore >= 72 -> CameraColors.Amber
                     else -> CameraColors.Cyan
                 }
                 Column(
@@ -378,17 +447,19 @@ fun StudioScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
+                                .height(30.dp)
+                                .width(58.dp)
+                                .clip(RoundedCornerShape(9.dp))
                                 .background(scoreColor.copy(alpha = 0.16f))
-                                .border(1.3.dp, scoreColor, CircleShape),
+                                .border(1.3.dp, scoreColor, RoundedCornerShape(9.dp)),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "${evaluation.score}",
+                                text = "$beforeScore → $displayedScore",
                                 color = scoreColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
                             )
                         }
                         Spacer(Modifier.width(7.dp))
@@ -482,28 +553,6 @@ fun StudioScreen(
                 StudioInfoPanel(state = state, onClose = { showInfo = false })
             }
 
-            // Histórico e área de transferência de receitas
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                StudioActionChip("Desfazer", Icons.AutoMirrored.Rounded.Undo, enabled = state.studioCanUndo, onClick = viewModel::undoStudioRecipe)
-                StudioActionChip("Refazer", Icons.AutoMirrored.Rounded.Redo, enabled = state.studioCanRedo, onClick = viewModel::redoStudioRecipe)
-                StudioActionChip("Copiar", Icons.Rounded.ContentCopy, enabled = true, onClick = viewModel::copyStudioRecipe)
-                StudioActionChip("Colar", Icons.Rounded.ContentPaste, enabled = state.studioClipboardAvailable, onClick = viewModel::pasteStudioRecipe)
-                StudioActionChip("LUT", Icons.Rounded.FilterBAndW, enabled = true, onClick = { lutPicker.launch(arrayOf("*/*")) })
-                Spacer(Modifier.weight(1f))
-                state.studioLutName?.let { name ->
-                    Text("$name ✕", color = CameraColors.Cyan, fontSize = 9.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable { viewModel.clearStudioLut() }.padding(2.dp))
-                }
-                if (previewZoom > 1.01f) {
-                    Text("${"%.1f".format(previewZoom)}×", color = CameraColors.Amber, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable { previewZoom = 1f; previewPan = Offset.Zero }.padding(4.dp))
-                }
-            }
-
             // Editing Controls Tabs
             Row(
                 modifier = Modifier
@@ -537,11 +586,34 @@ fun StudioScreen(
                 }
             }
 
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { panelCollapsed = !panelCollapsed }
+                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (panelCollapsed) "Mostrar controles" else "Recolher controles",
+                    color = CameraColors.TextSecondary,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Icon(
+                    imageVector = if (panelCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                    contentDescription = if (panelCollapsed) "Expandir painel" else "Recolher painel",
+                    tint = CameraColors.TextSecondary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+
+            if (!panelCollapsed) {
             // Controls Area (scrollable per tab)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(168.dp)
+                    .height(190.dp)
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 when (activeTab) {
@@ -603,6 +675,18 @@ fun StudioScreen(
                                     "Verde",
                                     recipe.tint == -0.10f
                                 ) { viewModel.updateStudioRecipe(recipe.copy(tint = -0.10f)) }
+                                StudioChoiceChip(
+                                    "Conta-gotas WB",
+                                    state.studioWbPicking
+                                ) { viewModel.toggleStudioWbPicker() }
+                            }
+                            if (state.studioWbPicking) {
+                                Text(
+                                    text = "Toque em uma área branca/cinza da foto para neutralizar o WB",
+                                    color = CameraColors.Amber,
+                                    fontSize = 9.sp,
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                )
                             }
                             Spacer(Modifier.height(2.dp))
                             StudioSlider("Vibrância", recipe.vibrance, -0.4f..0.45f) {
@@ -684,6 +768,81 @@ fun StudioScreen(
                         }
                     }
 
+                    StudioTab.CROP -> {
+                        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            Text(
+                                text = "CORTAR / EXTRAS",
+                                color = CameraColors.Amber,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(bottom = 3.dp)
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StudioToolChip("Endireitar", Icons.Rounded.Straighten) { viewModel.autoLevelStudioPhoto() }
+                                StudioToolChip("Girar", Icons.Rounded.Rotate90DegreesCcw) { viewModel.rotateStudioOriginalClockwise() }
+                                StudioToolChip("Colagem", Icons.Rounded.Collections) { viewModel.shareStudioCollage() }
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StudioActionChip("Copiar", Icons.Rounded.ContentCopy, enabled = true, onClick = viewModel::copyStudioRecipe)
+                                StudioActionChip("Colar", Icons.Rounded.ContentPaste, enabled = state.studioClipboardAvailable, onClick = viewModel::pasteStudioRecipe)
+                                StudioActionChip("LUT", Icons.Rounded.FilterBAndW, enabled = true, onClick = { lutPicker.launch(arrayOf("*/*")) })
+                                state.studioLutName?.let { name ->
+                                    Text(
+                                        text = "$name ✕",
+                                        color = CameraColors.Cyan,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clickable { viewModel.clearStudioLut() }
+                                            .padding(3.dp)
+                                    )
+                                }
+                                if (previewZoom > 1.01f) {
+                                    Text(
+                                        text = "${"%.1f".format(previewZoom)}×",
+                                        color = CameraColors.Amber,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clickable { previewZoom = 1f; previewPan = Offset.Zero }
+                                            .padding(4.dp)
+                                    )
+                                }
+                            }
+                            StudioSlider("Perspectiva (keystone)", state.studioKeystone, -0.4f..0.4f) {
+                                viewModel.setStudioKeystone(it)
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState())
+                            ) {
+                                StudioChoiceChip("Original", state.studioCropRatio == null) { viewModel.setStudioCropRatio(null) }
+                                StudioChoiceChip("1:1", state.studioCropRatio == 1f) { viewModel.setStudioCropRatio(1f) }
+                                StudioChoiceChip("4:5", state.studioCropRatio == 0.8f) { viewModel.setStudioCropRatio(0.8f) }
+                                StudioChoiceChip("16:9", state.studioCropRatio == 16f / 9f) { viewModel.setStudioCropRatio(16f / 9f) }
+                                StudioChoiceChip("9:16", state.studioCropRatio == 9f / 16f) { viewModel.setStudioCropRatio(9f / 16f) }
+                                StudioChoiceChip("Espelhar", state.studioMirror) { viewModel.toggleStudioMirror() }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(top = 5.dp).horizontalScroll(rememberScrollState())
+                            ) {
+                                StudioChoiceChip("Exportar 1:1", false) { viewModel.exportStudioSocial(1f) }
+                                StudioChoiceChip("Exportar 4:5", false) { viewModel.exportStudioSocial(0.8f) }
+                                StudioChoiceChip("Exportar 9:16", false) { viewModel.exportStudioSocial(9f / 16f) }
+                            }
+                        }
+                    }
+
                     StudioTab.DETAIL -> {
                         val recipe = state.studioRecipe
                         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
@@ -714,26 +873,10 @@ fun StudioScreen(
                             StudioSlider("Grão 35mm", recipe.grain, 0f..0.45f) {
                                 viewModel.updateStudioRecipe(recipe.copy(grain = it))
                             }
-                            Text("Geometria e Exportação", color = CameraColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-                            StudioSlider("Perspectiva (keystone)", state.studioKeystone, -0.4f..0.4f) {
-                                viewModel.setStudioKeystone(it)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                                StudioChoiceChip("Original", state.studioCropRatio == null) { viewModel.setStudioCropRatio(null) }
-                                StudioChoiceChip("1:1", state.studioCropRatio == 1f) { viewModel.setStudioCropRatio(1f) }
-                                StudioChoiceChip("4:5", state.studioCropRatio == 0.8f) { viewModel.setStudioCropRatio(0.8f) }
-                                StudioChoiceChip("16:9", state.studioCropRatio == 16f / 9f) { viewModel.setStudioCropRatio(16f / 9f) }
-                                StudioChoiceChip("9:16", state.studioCropRatio == 9f / 16f) { viewModel.setStudioCropRatio(9f / 16f) }
-                                StudioChoiceChip("Espelhar", state.studioMirror) { viewModel.toggleStudioMirror() }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 5.dp).horizontalScroll(rememberScrollState())) {
-                                StudioChoiceChip("Exportar 1:1", false) { viewModel.exportStudioSocial(1f) }
-                                StudioChoiceChip("Exportar 4:5", false) { viewModel.exportStudioSocial(0.8f) }
-                                StudioChoiceChip("Exportar 9:16", false) { viewModel.exportStudioSocial(9f / 16f) }
-                            }
                         }
                     }
                 }
+            }
             }
 
             // Bottom Save Bar
@@ -794,6 +937,35 @@ private fun HeaderIcon(
 }
 
 @Composable
+private fun StudioCornerButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(31.dp)
+            .clip(CircleShape)
+            .background(if (active) CameraColors.Amber.copy(alpha = 0.30f) else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = when {
+                !enabled -> Color.White.copy(alpha = 0.28f)
+                active -> CameraColors.Amber
+                else -> Color.White.copy(alpha = 0.92f)
+            },
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+@Composable
 private fun StudioToolChip(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -823,8 +995,8 @@ private fun PresetsTabContent(
 ) {
     val favorites = viewModel.favoriteRecipes.collectAsState().value
     val quickCommands = listOf(
-        "Salvar céu", "Pele mais natural", "Mais cara de cinema",
-        "Comida apetitosa", "Corrigir foto amarelada", "Céu mais azul", "Verde mais vivo"
+        "Salvar céu", "Pele natural", "Tirar amarelão",
+        "Mais cinema", "Comida viva", "Tirar névoa"
     )
 
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
@@ -872,6 +1044,19 @@ private fun PresetsTabContent(
                 color = CameraColors.TextSecondary,
                 fontSize = 10.sp,
                 modifier = Modifier.padding(vertical = 8.dp)
+            )
+        }
+
+        // Auto IA strength: 0% original -> 100% full recipe
+        if (state.studioPreset == PhotoPreset.AUTO_AI &&
+            (state.studioAutoBaseRecipe != null || state.studioEvaluation != null)
+        ) {
+            StudioSlider(
+                label = "Intensidade IA",
+                value = state.studioAutoIntensity,
+                range = 0f..1f,
+                valueLabel = { "${(it * 100f).roundToInt()}%" },
+                onChange = { viewModel.setStudioAutoIntensity(it) }
             )
         }
 
@@ -944,22 +1129,23 @@ private fun PresetsTabContent(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CameraColors.Amber)
                     .clickable { viewModel.saveCurrentRecipeAsFavorite() }
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Icon(
                     Icons.Rounded.StarBorder,
                     contentDescription = "Salvar receita",
-                    tint = CameraColors.Cyan,
+                    tint = Color(0xFF1A1200),
                     modifier = Modifier.size(14.dp)
                 )
                 Spacer(Modifier.width(3.dp))
                 Text(
-                    text = "Salvar como receita",
-                    color = CameraColors.Cyan,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold
+                    text = "Salvar Receita",
+                    color = Color(0xFF1A1200),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
@@ -1154,8 +1340,12 @@ private fun StudioInfoPanel(state: CameraUiState, onClose: () -> Unit) {
             }
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                val exif = state.studioExif.ifEmpty { listOf("EXIF" to "Importe ou capture uma foto") }
-                exif.take(4).forEach { (k, v) ->
+                val exif = buildList {
+                    if (state.studioResolution.isNotBlank()) add("Resolução" to state.studioResolution)
+                    if (state.studioExif.isEmpty()) add("EXIF" to "Importe ou capture uma foto")
+                    else addAll(state.studioExif)
+                }
+                exif.take(5).forEach { (k, v) ->
                     Text("$k: $v", color = CameraColors.TextSecondary, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -1196,6 +1386,24 @@ private fun StudioSlider(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
+            .pointerInput(value, range) {
+                var lastDown = 0L
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent(PointerEventPass.Initial)
+                            .changes.firstOrNull { it.changedToDown() } ?: continue
+                        val now = down.uptimeMillis
+                        if (now - lastDown in 1L..320L) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val reset = if (range.start <= 0f && range.endInclusive >= 0f) 0f else range.start
+                            onChange(reset)
+                            lastDown = 0L
+                        } else {
+                            lastDown = now
+                        }
+                    }
+                }
+            }
     ) {
         Text(
             text = label,

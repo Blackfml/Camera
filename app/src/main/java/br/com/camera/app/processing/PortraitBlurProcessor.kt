@@ -1,7 +1,6 @@
 package br.com.camera.app.processing
 
 import android.graphics.Bitmap
-import android.util.LruCache
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.Segmentation
@@ -24,12 +23,24 @@ object PortraitBlurProcessor {
     private class MaskData(val width: Int, val height: Int, val confidence: FloatArray)
     private class MaskEntry(val mask: MaskData?)
 
-    // Small LRU keeps the last 3 masks (keyed by bitmap hash + dimensions) for rapid FX changes.
-    private val maskCache = object : LruCache<String, MaskEntry>(3) {}
+    // Small identity-keyed cache keeps up to 3 masks for rapid FX changes without holding bitmaps.
+    private val maskCache = java.util.WeakHashMap<Bitmap, MaskEntry>()
     private val inferenceLock = Any()
 
-    private fun maskKey(bitmap: Bitmap): String =
-        "${bitmap.hashCode()}_${bitmap.width}x${bitmap.height}"
+    private fun cachedMask(bitmap: Bitmap): MaskData? = synchronized(maskCache) {
+        maskCache[bitmap]?.mask
+    }
+
+    private fun storeMask(bitmap: Bitmap, mask: MaskData?) = synchronized(maskCache) {
+        if (maskCache.size >= 3) {
+            val iterator = maskCache.entries.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            }
+        }
+        maskCache[bitmap] = MaskEntry(mask)
+    }
 
     private val segmenter: Segmenter by lazy {
         val options = SelfieSegmenterOptions.Builder()
@@ -164,10 +175,9 @@ object PortraitBlurProcessor {
     }
 
     private fun obtainMask(source: Bitmap): MaskData? {
-        val key = maskKey(source)
-        maskCache.get(key)?.let { return it.mask }
+        cachedMask(source)?.let { return it }
         synchronized(inferenceLock) {
-            maskCache.get(key)?.let { return it.mask }
+            cachedMask(source)?.let { return it }
             var inputSmall: Bitmap? = null
             val mask = try {
                 val maxDim = max(source.width, source.height)
@@ -203,7 +213,7 @@ object PortraitBlurProcessor {
                 val tmp = inputSmall
                 if (tmp != null && tmp !== source) tmp.recycle()
             }
-            maskCache.put(key, MaskEntry(mask))
+            storeMask(source, mask)
             return mask
         }
     }

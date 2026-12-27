@@ -234,7 +234,7 @@ import kotlin.math.roundToInt
             }
             viewModelScope.launch(Dispatchers.IO) {
                 val saved = runCatching {
-                    val mirror = cur.lensFacing == CameraSelector.LENS_FACING_FRONT && cur.settings.mirrorFront
+                    val mirror = cur.lensFacing == CameraSelector.LENS_FACING_FRONT && !cur.settings.mirrorFront
                     val uri = if (mirror) {
                         val bmp = MediaStoreHelper.loadSampledBitmapFromFile(file.absolutePath, maxDim = 4096)
                         if (bmp != null) {
@@ -473,17 +473,34 @@ import kotlin.math.roundToInt
                 val ok = runCatching { got.await() }.getOrDefault(false)
                 if (ok) {
                     runCatching {
-                        val bmp = android.graphics.BitmapFactory.decodeFile(raw.absolutePath)
-                        if (bmp != null) {
-                            val w = 1280; val h = 720
-                            val scaled = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            val c = android.graphics.Canvas(scaled)
-                            c.drawColor(android.graphics.Color.BLACK)
-                            val sc = maxOf(w.toFloat() / bmp.width, h.toFloat() / bmp.height)
-                            val dw = (bmp.width * sc).toInt(); val dh = (bmp.height * sc).toInt()
-                            c.drawBitmap(bmp, null, android.graphics.Rect((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
-                            java.io.FileOutputStream(File(dir, "frame_${idx.toString().padStart(5, '0')}.jpg")).use { out -> scaled.compress(Bitmap.CompressFormat.JPEG, 90, out) }
-                            bmp.recycle(); scaled.recycle()
+                        val bounds = android.graphics.BitmapFactory.Options().apply {
+                            inJustDecodeBounds = true
+                        }
+                        android.graphics.BitmapFactory.decodeFile(raw.absolutePath, bounds)
+                        var sample = 1
+                        val minSide = minOf(bounds.outWidth, bounds.outHeight)
+                        while (minSide > 0 && minSide / (sample * 2) >= 960) sample *= 2
+                        val opts = android.graphics.BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        val rawBmp = android.graphics.BitmapFactory.decodeFile(raw.absolutePath, opts)
+                        if (rawBmp != null) {
+                            val bmp = ImageEnhancer.applyExifOrientation(rawBmp, raw.absolutePath)
+                            try {
+                                val w = 1280; val h = 720
+                                val scaled = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                val c = android.graphics.Canvas(scaled)
+                                c.drawColor(android.graphics.Color.BLACK)
+                                val sc = maxOf(w.toFloat() / bmp.width, h.toFloat() / bmp.height)
+                                val dw = (bmp.width * sc).toInt(); val dh = (bmp.height * sc).toInt()
+                                c.drawBitmap(bmp, null, android.graphics.Rect((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                                java.io.FileOutputStream(File(dir, "frame_${idx.toString().padStart(5, '0')}.jpg")).use { out -> scaled.compress(Bitmap.CompressFormat.JPEG, 90, out) }
+                                scaled.recycle()
+                            } finally {
+                                if (bmp !== rawBmp) rawBmp.recycle()
+                                bmp.recycle()
+                            }
                         }
                     }
                     raw.delete()
@@ -618,6 +635,7 @@ import kotlin.math.roundToInt
         }
 
         if (started) {
+            videoStatusUiGate.reset()
             _state.update {
                 it.copy(
                     isRecording = true,
@@ -643,25 +661,31 @@ import kotlin.math.roundToInt
     internal fun CameraViewModel.handleVideoEvent(event: VideoRecordEvent) {
         when (event) {
             is VideoRecordEvent.Start -> {
+                videoStatusUiGate.reset()
                 _state.update {
                     it.copy(isRecording = true, isRecordingPaused = false, recordingDurationMs = 0L)
                 }
             }
             is VideoRecordEvent.Status -> {
                 val stats = event.recordingStats
-                val ms = stats.recordedDurationNanos / 1_000_000L
                 val audioStats = stats.audioStats
                 val hasAudio = audioStats.hasAudio()
                 val amplitude = if (hasAudio) audioStats.audioAmplitude else 0.0
                 val db = if (hasAudio && amplitude > 0.0) {
                     (20.0 * log10(amplitude)).toFloat().coerceIn(-60f, 0f)
                 } else -90f
+                val update = videoStatusUiGate.offer(
+                    nowMs = System.currentTimeMillis(),
+                    recordedDurationNanos = stats.recordedDurationNanos,
+                    audioActive = hasAudio,
+                    audioDb = db
+                ) ?: return
                 _state.update {
                     it.copy(
                         isRecording = true,
-                        recordingDurationMs = ms,
-                        videoAudioActive = hasAudio,
-                        videoAudioDb = db
+                        recordingDurationMs = update.elapsedMs,
+                        videoAudioActive = update.audioActive,
+                        videoAudioDb = update.audioDb
                     )
                 }
             }
@@ -672,6 +696,8 @@ import kotlin.math.roundToInt
                 _state.update { it.copy(isRecordingPaused = false) }
             }
             is VideoRecordEvent.Finalize -> {
+                videoStatusUiGate.reset()
+                cameraController.setTargetRotation(surfaceRotationForOrientationDegrees(_state.value.deviceOrientationDegrees))
                 val stopRequested = videoStopRequested
                 videoStopRequested = false
                 thermalMonitorJob?.cancel()

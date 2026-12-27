@@ -14,6 +14,7 @@ import br.com.camera.app.model.LiveAnalysis
 import br.com.camera.app.model.PhotoPreset
 import br.com.camera.app.model.SceneType
 import br.com.camera.app.model.StudioVariation
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -34,10 +35,26 @@ object ImageEnhancer {
     fun buildSmartRecipe(
         preset: PhotoPreset,
         analysis: LiveAnalysis?,
-        enableSmartSceneTuning: Boolean
+        enableSmartSceneTuning: Boolean,
+        appliedHardwareEv: Float = 0f,
+        iso: Int? = null,
+        shutterSec: Float? = null,
+        fromExtensionHdrNight: Boolean = false
     ): EnhancementRecipe {
         val base = preset.baseRecipe
-        if (!enableSmartSceneTuning || analysis == null || preset.isMonochrome) return base
+        if (!enableSmartSceneTuning || analysis == null || preset.isMonochrome) {
+            val tuned = IsoTuning.applyToRecipe(
+                noiseReduction = base.noiseReduction,
+                sharpness = base.sharpness,
+                iso = iso,
+                shutterSec = shutterSec,
+                fromExtensionHdrNight = fromExtensionHdrNight
+            )
+            return base.copy(
+                noiseReduction = tuned.noiseReduction,
+                sharpness = tuned.sharpness
+            )
+        }
 
         var ev = base.exposureEv
         var contrast = base.contrast
@@ -110,6 +127,33 @@ object ImageEnhancer {
                 clarity += 0.02f
                 dehaze += 0.02f
             }
+            SceneType.FOOD_HOT -> {
+                temp += 0.04f
+                vibrance += 0.05f
+                saturation += 0.03f
+                clarity += 0.03f
+                dehaze += 0.02f
+                highlights -= 0.03f
+            }
+            SceneType.SUNSET -> {
+                temp += 0.02f
+                vibrance += 0.04f
+                highlights -= 0.06f
+                shadows += 0.04f
+                dehaze += 0.03f
+                clarity += 0.02f
+                contrast += 0.02f
+            }
+            SceneType.DOCUMENT -> {
+                contrast += 0.06f
+                clarity += 0.06f
+                sharpness += 0.05f
+                highlights -= 0.08f
+                shadows += 0.04f
+                dehaze += 0.05f
+                saturation -= 0.04f
+                vibrance -= 0.05f
+            }
             SceneType.PORTRAIT -> {
                 temp += 0.02f
                 saturation -= 0.03f
@@ -128,7 +172,9 @@ object ImageEnhancer {
         }
 
         // --- Gentle auto white balance from colour cast (keeps golden hour / food warm) ---
-        if (analysis.warmthScore > 0.15f && scene != SceneType.FOOD_WARM) {
+        if (analysis.warmthScore > 0.15f && scene != SceneType.FOOD_WARM &&
+            scene != SceneType.FOOD_HOT && scene != SceneType.SUNSET
+        ) {
             temp -= (analysis.warmthScore * 0.28f).coerceIn(0.02f, 0.07f)
         } else if (analysis.warmthScore < -0.12f && scene != SceneType.LANDSCAPE) {
             temp += ((-analysis.warmthScore) * 0.26f).coerceIn(0.02f, 0.06f)
@@ -153,8 +199,20 @@ object ImageEnhancer {
             shadows += 0.04f
         }
 
+        // Hardware AE compensation already brightened/darkened the captured frame;
+        // subtract it from the post recipe so Auto IA never corrects exposure twice.
+        val postEv = ev - appliedHardwareEv.coerceIn(-1.2f, 1.2f)
+
+        val tuned = IsoTuning.applyToRecipe(
+            noiseReduction = noiseReduction,
+            sharpness = sharpness,
+            iso = iso,
+            shutterSec = shutterSec,
+            fromExtensionHdrNight = fromExtensionHdrNight
+        )
+
         return EnhancementRecipe(
-            exposureEv = ev.coerceIn(-0.8f, 0.8f),
+            exposureEv = postEv.coerceIn(-0.8f, 0.8f),
             contrast = contrast.coerceIn(-0.30f, 0.25f),
             highlights = highlights.coerceIn(-0.35f, 0.35f),
             shadows = shadows.coerceIn(-0.35f, 0.35f),
@@ -162,12 +220,12 @@ object ImageEnhancer {
             vibrance = vibrance.coerceIn(-0.3f, 0.26f),
             temperature = temp.coerceIn(-0.25f, 0.25f),
             tint = tint.coerceIn(-0.25f, 0.25f),
-            sharpness = sharpness.coerceIn(0f, 0.35f),
+            sharpness = tuned.sharpness.coerceIn(0f, 0.35f),
             vignette = vignette.coerceIn(0f, 0.25f),
             grain = grain.coerceIn(0f, 0.45f),
             dehaze = dehaze.coerceIn(0f, 0.42f),
             clarity = clarity.coerceIn(-0.3f, 0.22f),
-            noiseReduction = noiseReduction.coerceIn(0f, 0.7f)
+            noiseReduction = tuned.noiseReduction.coerceIn(0f, 0.7f)
         )
     }
 
@@ -179,6 +237,13 @@ object ImageEnhancer {
         val base = buildSmartRecipe(PhotoPreset.AUTO_AI, analysis, enableSmartSceneTuning = true)
             .copy(portraitFx = portraitFx)
         val lowLight = analysis?.scene == SceneType.LOW_LIGHT || (analysis?.meanLuma ?: 128f) < 78f
+        val blownSky = (analysis?.clippedHighlightsPct ?: 0f) > 4.5f ||
+            analysis?.scene == SceneType.BACKLIGHT ||
+            analysis?.scene == SceneType.HARSH_SUN ||
+            analysis?.scene == SceneType.SUNSET
+        val hasFace = (analysis?.faceCount ?: 0) > 0 || analysis?.scene == SceneType.PORTRAIT
+        val warmCast = (analysis?.warmthScore ?: 0f) > 0.16f
+        val foodScene = analysis?.scene == SceneType.FOOD_HOT || analysis?.scene == SceneType.FOOD_WARM
 
         fun clamp(r: EnhancementRecipe) = r.copy(
             exposureEv = r.exposureEv.coerceIn(-0.8f, 0.8f),
@@ -196,6 +261,91 @@ object ImageEnhancer {
             noiseReduction = r.noiseReduction.coerceIn(0f, 0.7f)
         )
 
+        val skyRecipe = if (blownSky) {
+            base.copy(
+                highlights = base.highlights - 0.20f,
+                shadows = base.shadows + 0.03f,
+                dehaze = base.dehaze + 0.08f,
+                clarity = base.clarity + 0.05f,
+                vibrance = base.vibrance + 0.03f,
+                temperature = base.temperature - 0.01f
+            )
+        } else {
+            base.copy(
+                vibrance = base.vibrance + 0.11f,
+                saturation = base.saturation + 0.05f,
+                contrast = base.contrast + 0.03f,
+                clarity = base.clarity + 0.03f,
+                dehaze = base.dehaze + 0.03f
+            )
+        }
+
+        val skinRecipe = when {
+            hasFace -> base.copy(
+                saturation = base.saturation - 0.06f,
+                vibrance = base.vibrance + 0.02f,
+                clarity = base.clarity - 0.04f,
+                shadows = base.shadows + 0.03f,
+                sharpness = base.sharpness - 0.03f,
+                temperature = base.temperature + 0.01f
+            )
+            warmCast -> base.copy(
+                temperature = base.temperature - 0.16f,
+                tint = base.tint + 0.025f,
+                vibrance = base.vibrance + 0.02f
+            )
+            else -> base.copy(
+                temperature = base.temperature + 0.11f,
+                tint = base.tint + 0.03f,
+                highlights = base.highlights - 0.02f,
+                vibrance = base.vibrance + 0.03f
+            )
+        }
+
+        val fourthRecipe = when {
+            warmCast -> base.copy(
+                temperature = base.temperature - 0.18f,
+                tint = base.tint + 0.03f,
+                highlights = base.highlights - 0.03f,
+                vibrance = base.vibrance + 0.02f
+            )
+            foodScene -> base.copy(
+                temperature = base.temperature + 0.05f,
+                vibrance = base.vibrance + 0.10f,
+                saturation = base.saturation + 0.04f,
+                clarity = base.clarity + 0.04f,
+                exposureEv = base.exposureEv + 0.04f
+            )
+            else -> base.copy(
+                temperature = base.temperature - 0.10f,
+                tint = base.tint - 0.02f,
+                contrast = base.contrast + 0.05f,
+                highlights = base.highlights - 0.04f,
+                shadows = base.shadows + 0.04f,
+                vignette = base.vignette + 0.07f,
+                saturation = base.saturation - 0.02f
+            )
+        }
+
+        val fifthRecipe = if (lowLight) {
+            base.copy(
+                exposureEv = base.exposureEv + 0.14f,
+                shadows = base.shadows + 0.14f,
+                highlights = base.highlights - 0.10f,
+                noiseReduction = 0.45f,
+                clarity = base.clarity - 0.02f,
+                sharpness = base.sharpness - 0.03f,
+                temperature = base.temperature + 0.02f
+            )
+        } else {
+            base.copy(
+                clarity = base.clarity + 0.07f,
+                sharpness = base.sharpness + 0.08f,
+                dehaze = base.dehaze + 0.04f,
+                vibrance = base.vibrance + 0.02f
+            )
+        }
+
         return listOf(
             StudioVariation(
                 id = "ia_natural",
@@ -204,64 +354,78 @@ object ImageEnhancer {
                 recipe = clamp(base)
             ),
             StudioVariation(
-                id = "ia_viva",
-                label = "IA Cor Viva",
-                subtitle = "Mais cor e saturação",
-                recipe = clamp(
-                    base.copy(
-                        vibrance = base.vibrance + 0.11f,
-                        saturation = base.saturation + 0.05f,
-                        contrast = base.contrast + 0.03f,
-                        clarity = base.clarity + 0.03f,
-                        dehaze = base.dehaze + 0.03f
-                    )
-                )
+                id = "ia_sky",
+                label = if (blownSky) "Céu Salvo" else "IA Cor Viva",
+                subtitle = if (blownSky) "Recupera nuvens e reduz estouro" else "Mais cor e saturação",
+                recipe = clamp(skyRecipe)
             ),
             StudioVariation(
-                id = "ia_quente",
-                label = "IA Quente",
-                subtitle = "Balanço de branco dourado",
-                recipe = clamp(
-                    base.copy(
-                        temperature = base.temperature + 0.11f,
-                        tint = base.tint + 0.03f,
-                        highlights = base.highlights - 0.02f,
-                        vibrance = base.vibrance + 0.03f
-                    )
-                )
+                id = "ia_skin",
+                label = when {
+                    hasFace -> "Pele Natural"
+                    warmCast -> "Cor Neutra"
+                    else -> "IA Quente"
+                },
+                subtitle = when {
+                    hasFace -> "Tons de pele suaves e naturais"
+                    warmCast -> "Remove dominante amarelada"
+                    else -> "Balanço de branco dourado"
+                },
+                recipe = clamp(skinRecipe)
             ),
             StudioVariation(
-                id = "ia_fria",
-                label = "IA Frio Cinema",
-                subtitle = "WB frio e contraste",
-                recipe = clamp(
-                    base.copy(
-                        temperature = base.temperature - 0.10f,
-                        tint = base.tint - 0.02f,
-                        contrast = base.contrast + 0.05f,
-                        highlights = base.highlights - 0.04f,
-                        shadows = base.shadows + 0.04f,
-                        vignette = base.vignette + 0.07f,
-                        saturation = base.saturation - 0.02f
-                    )
-                )
+                id = "ia_mood",
+                label = when {
+                    warmCast -> "Tirar Amarelão"
+                    foodScene -> "Comida Viva"
+                    else -> "IA Cinema"
+                },
+                subtitle = when {
+                    warmCast -> "Neutraliza luz quente de ambiente"
+                    foodScene -> "Cores apetitosas e mais brilho"
+                    else -> "Contraste frio com clima de filme"
+                },
+                recipe = clamp(fourthRecipe)
             ),
             StudioVariation(
-                id = "ia_noturna",
-                label = "IA Noturno (ISO)",
-                subtitle = if (lowLight) "Sombras + limpeza de ruído" else "Limpeza de ruído e luz suave",
-                recipe = clamp(
-                    base.copy(
-                        exposureEv = base.exposureEv + if (lowLight) 0.16f else 0.06f,
-                        shadows = base.shadows + 0.14f,
-                        highlights = base.highlights - 0.10f,
-                        noiseReduction = 0.45f,
-                        clarity = base.clarity - 0.02f,
-                        sharpness = base.sharpness - 0.03f,
-                        temperature = base.temperature + 0.02f
-                    )
-                )
+                id = "ia_detail",
+                label = if (lowLight) "IA Noite" else "IA Detalhe",
+                subtitle = if (lowLight) "Sombras e limpeza de ruído" else "Microcontraste e nitidez extra",
+                recipe = clamp(fifthRecipe)
             )
+        )
+    }
+
+    /**
+     * Scales a recipe from neutral (0%) to full strength (100%) for the Auto IA slider.
+     */
+    fun scaleRecipe(recipe: EnhancementRecipe, amount: Float): EnhancementRecipe {
+        val t = amount.coerceIn(0f, 1f)
+        if (t >= 0.999f) return recipe
+        if (t <= 0.001f) return EnhancementRecipe(portraitFx = 0)
+        return recipe.copy(
+            exposureEv = recipe.exposureEv * t,
+            contrast = recipe.contrast * t,
+            highlights = recipe.highlights * t,
+            shadows = recipe.shadows * t,
+            saturation = recipe.saturation * t,
+            vibrance = recipe.vibrance * t,
+            temperature = recipe.temperature * t,
+            tint = recipe.tint * t,
+            sharpness = recipe.sharpness * t,
+            vignette = recipe.vignette * t,
+            grain = recipe.grain * t,
+            dehaze = recipe.dehaze * t,
+            clarity = recipe.clarity * t,
+            hueSat = recipe.hueSat * t,
+            hueLum = recipe.hueLum * t,
+            noiseReduction = recipe.noiseReduction * t,
+            portraitFx = (recipe.portraitFx * t).roundToInt(),
+            splitShadowSat = recipe.splitShadowSat * t,
+            splitHighlightSat = recipe.splitHighlightSat * t,
+            curveShadows = recipe.curveShadows * t,
+            curveMids = recipe.curveMids * t,
+            curveHighlights = recipe.curveHighlights * t
         )
     }
 
@@ -305,13 +469,16 @@ object ImageEnhancer {
         source: Bitmap,
         recipe: EnhancementRecipe,
         faceCount: Int = 0,
-        onPortraitFallback: (() -> Unit)? = null
+        onPortraitFallback: (() -> Unit)? = null,
+        iso: Int? = null,
+        shutterSec: Float? = null,
+        fromExtensionHdrNight: Boolean = false
     ): Bitmap {
         val width = source.width
         val height = source.height
         val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
 
-        // Precompute 256-entry tonal LUT (Exposure + Shadows + Highlights + S-curve Contrast)
+        // Linear-light exposure LUT; luminance-preserving tone curve runs per pixel.
         val lut = buildToneLut(recipe)
 
         // White balance channel multipliers
@@ -329,12 +496,24 @@ object ImageEnhancer {
         val doDehaze = recipe.dehaze > 0.01f
         val doClarity = abs(recipe.clarity) > 0.01f
         val clarityK = recipe.clarity * 0.75f
-        val doNoise = recipe.noiseReduction > 0.02f
-        val noiseK = (recipe.noiseReduction * 0.9f).coerceIn(0f, 0.85f)
+        val clarityMask = if (doClarity) buildClarityMask(source) else null
+        val isoProfile = IsoTuning.denoiseProfile(
+            iso = iso,
+            noiseReduction = recipe.noiseReduction,
+            shutterSec = shutterSec,
+            fromExtensionHdrNight = fromExtensionHdrNight
+        )
+        val lumaDenoise = isoProfile.lumaBlend
+        val chromaDenoise = isoProfile.chromaBlend
+        val doNoise = lumaDenoise > 0.003f || chromaDenoise > 0.003f
+        val sharpenStrength = recipe.sharpness * isoProfile.sharpnessScale
+        val doTone = abs(recipe.contrast) > 0.002f || abs(recipe.shadows) > 0.002f ||
+            abs(recipe.highlights) > 0.002f || recipe.dehaze > 0.005f ||
+            abs(recipe.curveShadows) > 0.005f || abs(recipe.curveMids) > 0.005f ||
+            abs(recipe.curveHighlights) > 0.005f
         val doHsl = abs(recipe.hueSat) > 0.01f || abs(recipe.hueLum) > 0.01f
         val hueCenter = recipe.hueTarget * 0.5f + 0.5f // normalize to 0..1 (0=red, 1/6..= yellow..)
         val doSplit = abs(recipe.splitShadowSat) > 0.005f || abs(recipe.splitHighlightSat) > 0.005f
-        val doCurve = abs(recipe.curveShadows) > 0.005f || abs(recipe.curveMids) > 0.005f || abs(recipe.curveHighlights) > 0.005f
 
         val halfW = width * 0.5f
         val halfH = height * 0.5f
@@ -343,21 +522,29 @@ object ImageEnhancer {
         val rowPixels = IntArray(width)
         var rngState = 133791L
 
-        val prevRow = IntArray(width)
-        val nextRow = IntArray(width)
+        val yRows = Array(3) { FloatArray(width) }
+        val cbRows = Array(3) { FloatArray(width) }
+        val crRows = Array(3) { FloatArray(width) }
+        val rowScratch = IntArray(width)
+        var prevIdx = 0
+        var currIdx = 1
+        var nextIdx = 2
+        if (doNoise) {
+            fillYCbCrRow(source, 0, width, rowScratch, yRows[prevIdx], cbRows[prevIdx], crRows[prevIdx])
+            fillYCbCrRow(source, 0, width, rowScratch, yRows[currIdx], cbRows[currIdx], crRows[currIdx])
+            fillYCbCrRow(
+                source, min(1, height - 1), width, rowScratch,
+                yRows[nextIdx], cbRows[nextIdx], crRows[nextIdx]
+            )
+        }
 
         for (y in 0 until height) {
             source.getPixels(rowPixels, 0, width, 0, y, width, 1)
             val dy = y - halfH
             val dy2 = dy * dy
-
-            // Clarity/denoise neighbours: copy edge rows inward when at the image border
-            if (doClarity || doNoise) {
-                if (y > 0) source.getPixels(prevRow, 0, width, 0, y - 1, width, 1)
-                else System.arraycopy(rowPixels, 0, prevRow, 0, width)
-                if (y + 1 < height) source.getPixels(nextRow, 0, width, 0, y + 1, width, 1)
-                else System.arraycopy(rowPixels, 0, nextRow, 0, width)
-            }
+            val yCurRow = yRows[currIdx]
+            val cbCurRow = cbRows[currIdx]
+            val crCurRow = crRows[currIdx]
 
             for (x in 0 until width) {
                 val p = rowPixels[x]
@@ -365,39 +552,62 @@ object ImageEnhancer {
                 var g = (p shr 8) and 0xFF
                 var b = p and 0xFF
 
-                // 0. Clarity: local micro-contrast using simple 4-neighbour average (pre-LUT)
-                //    + optional edge-preserving noise cleanup for high-ISO / night shots
-                if (doClarity || doNoise) {
-                    var avgR = 0
-                    var avgG = 0
-                    var avgB = 0
-                    var n = 0
-                    if (x > 0) { val q = rowPixels[x - 1]; avgR += (q shr 16) and 0xFF; avgG += (q shr 8) and 0xFF; avgB += q and 0xFF; n++ }
-                    if (x + 1 < width) { val q = rowPixels[x + 1]; avgR += (q shr 16) and 0xFF; avgG += (q shr 8) and 0xFF; avgB += q and 0xFF; n++ }
-                    if (y > 0) { val q = prevRow[x]; avgR += (q shr 16) and 0xFF; avgG += (q shr 8) and 0xFF; avgB += q and 0xFF; n++ }
-                    if (y + 1 < height) { val q = nextRow[x]; avgR += (q shr 16) and 0xFF; avgG += (q shr 8) and 0xFF; avgB += q and 0xFF; n++ }
-                    if (n > 0) {
-                        avgR /= n; avgG /= n; avgB /= n
-                        if (doClarity) {
-                            val amount = clarityK
-                            r = (r + (r - avgR) * amount).roundToInt().coerceIn(0, 255)
-                            g = (g + (g - avgG) * amount).roundToInt().coerceIn(0, 255)
-                            b = (b + (b - avgB) * amount).roundToInt().coerceIn(0, 255)
-                        }
-                        if (doNoise) {
-                            // Edge-preserving blend: smooth low-contrast (noise) areas, keep edges
-                            val diff = abs(r - avgR) + abs(g - avgG) + abs(b - avgB)
-                            val w = noiseK * (1f - (diff / 64f)).coerceIn(0f, 1f)
-                            if (w > 0.01f) {
-                                r = (r + (avgR - r) * w).roundToInt().coerceIn(0, 255)
-                                g = (g + (avgG - g) * w).roundToInt().coerceIn(0, 255)
-                                b = (b + (avgB - b) * w).roundToInt().coerceIn(0, 255)
-                            }
+                // 0. YCbCr denoise first: strong chroma smoothing, mild luma bilateral
+                if (doNoise) {
+                    val centerY = yCurRow[x]
+                    val centerCb = cbCurRow[x]
+                    val centerCr = crCurRow[x]
+                    var sumY = 0f
+                    var sumYW = 0f
+                    var sumCb = 0f
+                    var sumCr = 0f
+                    var sumCW = 0f
+                    for (ri in 0..2) {
+                        val ryy = yRows[ri]
+                        val rcb = cbRows[ri]
+                        val rcr = crRows[ri]
+                        for (dx in -1..1) {
+                            val xx = (x + dx).coerceIn(0, width - 1)
+                            val ny = ryy[xx]
+                            val dY = ny - centerY
+                            val dY2 = dY * dY
+                            val wL = 1f / (1f + dY2 * 0.015625f)
+                            sumY += ny * wL
+                            sumYW += wL
+                            val wC = 1f / (1f + dY2 * 0.00390625f)
+                            sumCb += rcb[xx] * wC
+                            sumCr += rcr[xx] * wC
+                            sumCW += wC
                         }
                     }
+                    val avgY = if (sumYW > 1e-6f) sumY / sumYW else centerY
+                    val avgCb = if (sumCW > 1e-6f) sumCb / sumCW else centerCb
+                    val avgCr = if (sumCW > 1e-6f) sumCr / sumCW else centerCr
+                    val newY = centerY + (avgY - centerY) * lumaDenoise
+                    val newCb = centerCb + (avgCb - centerCb) * chromaDenoise
+                    val newCr = centerCr + (avgCr - centerCr) * chromaDenoise
+                    r = (newY + 1.402f * (newCr - 128f)).roundToInt().coerceIn(0, 255)
+                    g = (newY - 0.344136f * (newCb - 128f) - 0.714136f * (newCr - 128f))
+                        .roundToInt().coerceIn(0, 255)
+                    b = (newY + 1.772f * (newCb - 128f)).roundToInt().coerceIn(0, 255)
                 }
 
-                // 1. Tone LUT per channel
+                // 1. Larger-radius midtone-weighted clarity after denoise, pre-tone
+                if (doClarity && clarityMask != null) {
+                    val lumaN = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                    val gx = min(x / 8, clarityMask.gw - 1)
+                    val gy = min(y / 8, clarityMask.gh - 1)
+                    val localAvg = clarityMask.values[gy * clarityMask.gw + gx]
+                    val skin = ToneMath.skinMask(r.toFloat(), g.toFloat(), b.toFloat())
+                    val detail = lumaN - localAvg
+                    val delta = detail * 255f * clarityK * ToneMath.midtoneWeight(lumaN) * 1.35f *
+                        (1f - 0.55f * skin)
+                    r = (r + delta).roundToInt().coerceIn(0, 255)
+                    g = (g + delta).roundToInt().coerceIn(0, 255)
+                    b = (b + delta).roundToInt().coerceIn(0, 255)
+                }
+
+                // 2. Linear-light exposure tone LUT per channel
                 r = lut[r]
                 g = lut[g]
                 b = lut[b]
@@ -412,20 +622,45 @@ object ImageEnhancer {
                     gf = luma
                     bf = luma
                 } else {
-                    // 2. White balance
+                    // 3. White balance
                     rf = r * rMult
                     gf = g * gMult
                     bf = b * bMult
 
-                    // 3. Saturation + skin-safe Vibrance
+                    // 4. Luminance-preserving contrast / S-curve / shadows / highlights
+                    if (doTone) {
+                        val lumaPre = 0.299f * rf + 0.587f * gf + 0.114f * bf
+                        val yN = (lumaPre / 255f).coerceIn(0f, 1f)
+                        val mapped = ToneMath.toneLuma(
+                            yN,
+                            recipe.contrast,
+                            recipe.shadows,
+                            recipe.highlights,
+                            recipe.dehaze,
+                            recipe.curveShadows,
+                            recipe.curveMids,
+                            recipe.curveHighlights
+                        ) * 255f
+                        if (lumaPre > 1f) {
+                            val scale = (mapped / lumaPre).coerceIn(0.1f, 6f)
+                            rf *= scale
+                            gf *= scale
+                            bf *= scale
+                        } else {
+                            val delta = mapped - lumaPre
+                            rf += delta
+                            gf += delta
+                            bf += delta
+                        }
+                    }
+
+                    // 5. Saturation + smooth feathered skin protection / vibrance
                     val luma = 0.299f * rf + 0.587f * gf + 0.114f * bf
                     val maxC = max(rf, max(gf, bf))
                     val minC = min(rf, min(gf, bf))
                     val curSat = if (maxC > 1f) (maxC - minC) / maxC else 0f
-
-                    // Skin tone protection mask (warm orange/peach hues get gentler vibrance)
-                    val isWarmSkin = rf > gf && gf > bf && (rf - bf) > 15f && (rf - bf) < 110f
-                    val skinDamp = if (isWarmSkin) 0.42f else 1.0f
+                    val skin = ToneMath.skinMask(rf, gf, bf)
+                    val skinDamp = 1f - 0.58f * skin
 
                     val vibBoost = vibAmount * (1f - curSat) * skinDamp
                     val dehazeSat = if (doDehaze) recipe.dehaze * 0.22f * (1f - curSat) else 0f
@@ -494,15 +729,6 @@ object ImageEnhancer {
                         bf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.667f))) * s
                     }
                 }
-                if (doCurve) {
-                    val lumN = (0.299f * rf + 0.587f * gf + 0.114f * bf) / 255f
-                    val n = lumN.coerceIn(0f, 1f)
-                    val lift = (recipe.curveShadows * (1f - n) * (1f - n) +
-                        recipe.curveMids * 4f * n * (1f - n) +
-                        recipe.curveHighlights * n * n) * 58f
-                    rf += lift; gf += lift; bf += lift
-                }
-
                 val ri = rf.roundToInt().coerceIn(0, 255)
                 val gi = gf.roundToInt().coerceIn(0, 255)
                 val bi = bf.roundToInt().coerceIn(0, 255)
@@ -510,11 +736,23 @@ object ImageEnhancer {
             }
 
             output.setPixels(rowPixels, 0, width, 0, y, width, 1)
+
+            if (doNoise && y + 1 < height) {
+                val recycled = prevIdx
+                prevIdx = currIdx
+                currIdx = nextIdx
+                nextIdx = recycled
+                val fillY = min(y + 2, height - 1)
+                fillYCbCrRow(
+                    source, fillY, width, rowScratch,
+                    yRows[nextIdx], cbRows[nextIdx], crRows[nextIdx]
+                )
+            }
         }
 
         // 6. Fast edge-aware unsharp mask (halo-limited for crisp HP3 detail)
-        if (recipe.sharpness > 0.03f) {
-            applySubtleUnsharpInPlace(output, recipe.sharpness)
+        if (sharpenStrength > 0.03f) {
+            applySubtleUnsharpInPlace(output, sharpenStrength)
         }
 
         // 7. Portrait mode: DSLR-style background blur (subject kept sharp via segmentation)
@@ -532,6 +770,56 @@ object ImageEnhancer {
         }
 
         return output
+    }
+
+    private data class ClarityMask(val values: FloatArray, val gw: Int, val gh: Int)
+
+    private fun buildClarityMask(source: Bitmap): ClarityMask {
+        val w = source.width
+        val h = source.height
+        val gw = (w + 7) / 8
+        val gh = (h + 7) / 8
+        val sums = FloatArray(gw * gh)
+        val counts = IntArray(gw * gh)
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            source.getPixels(row, 0, w, 0, y, w, 1)
+            val gy = (y / 8).coerceAtMost(gh - 1)
+            for (x in 0 until w) {
+                val p = row[x]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                val idx = gy * gw + (x / 8).coerceAtMost(gw - 1)
+                sums[idx] += 0.299f * r + 0.587f * g + 0.114f * b
+                counts[idx]++
+            }
+        }
+        val values = FloatArray(gw * gh) { i ->
+            if (counts[i] > 0) sums[i] / counts[i] / 255f else 0.5f
+        }
+        return ClarityMask(values, gw, gh)
+    }
+
+    private fun fillYCbCrRow(
+        source: Bitmap,
+        y: Int,
+        width: Int,
+        scratch: IntArray,
+        yOut: FloatArray,
+        cbOut: FloatArray,
+        crOut: FloatArray
+    ) {
+        source.getPixels(scratch, 0, width, 0, y, width, 1)
+        for (x in 0 until width) {
+            val p = scratch[x]
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            yOut[x] = 0.299f * r + 0.587f * g + 0.114f * b
+            cbOut[x] = (128f - 0.168736f * r - 0.331264f * g + 0.5f * b).coerceIn(0f, 255f)
+            crOut[x] = (128f + 0.5f * r - 0.418688f * g - 0.081312f * b).coerceIn(0f, 255f)
+        }
     }
 
     /** Approximate normalized hue (0..1) from RGB values (all 0..255 as Float). */
@@ -556,40 +844,8 @@ object ImageEnhancer {
 
     private fun buildToneLut(recipe: EnhancementRecipe): IntArray {
         val lut = IntArray(256)
-        val evGain = 2.0.pow(recipe.exposureEv.toDouble() * 0.85).toFloat()
-        val contrastK = recipe.contrast * 0.85f
-        val shadowLift = recipe.shadows * 0.36f
-        val highlightRecover = recipe.highlights * 0.38f
-        val dehaze = recipe.dehaze.coerceIn(0f, 0.8f)
-        val dehazeBlack = dehaze * 0.045f
-
         for (i in 0..255) {
-            var v = (i / 255f) * evGain
-            v = v.coerceIn(0f, 1f)
-
-            // Shadow lift affects darker tones smoothly
-            val shadowMask = (1f - v) * (1f - v)
-            v += shadowLift * shadowMask * v.coerceAtLeast(0.08f) * 2.1f
-
-            // Highlight recovery compresses bright tones gently without graying mids
-            val highlightMask = v * v
-            v += highlightRecover * highlightMask * (1f - v * 0.15f)
-            v = v.coerceIn(0f, 1f)
-
-            // Smooth S-curve contrast around mid-gray
-            if (abs(contrastK) > 0.005f) {
-                val centered = v - 0.5f
-                val s = v + contrastK * centered * (1f - 4f * centered * centered) * 1.45f
-                v = s.coerceIn(0f, 1f)
-            }
-
-            // Dehaze: remove atmospheric veil (raise black point) + S-curve contrast
-            if (dehaze > 0.005f) {
-                v = ((v - dehazeBlack) / (1f - dehazeBlack)).coerceIn(0f, 1f)
-                val centered = v - 0.5f
-                v = (v + dehaze * 0.26f * centered * (1f - 4f * centered * centered) * 1.45f).coerceIn(0f, 1f)
-            }
-
+            val v = ToneMath.exposureChannel(i / 255f, recipe.exposureEv).coerceIn(0f, 1f)
             lut[i] = (v * 255f).roundToInt().coerceIn(0, 255)
         }
         return lut
@@ -677,9 +933,12 @@ object ImageEnhancer {
         runCatching {
             val exif = ExifInterface(sourcePath)
             focalMm = exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)?.let { fmtFocal(it) } ?: "27mm"
-            aperture = exif.getAttribute(ExifInterface.TAG_F_NUMBER)?.let { "f/%.2f".format(it.toFloat()) } ?: "f/1.65"
+            aperture = exif.getAttribute(ExifInterface.TAG_F_NUMBER)
+                ?.let { raw -> IsoTuning.parseRational(raw)?.let { "f/%.2f".format(it) } }
+                ?: "f/1.65"
             iso = exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.let { "ISO $it" } ?: "ISO"
-            shutter = exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)?.let { fmtShutter(it.toFloat()) } ?: ""
+            shutter = exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)
+                ?.let { raw -> IsoTuning.parseRational(raw)?.let { fmtShutter(it) } } ?: ""
         }
 
         val text = buildString {
@@ -690,7 +949,7 @@ object ImageEnhancer {
         }
 
         val canvas = Canvas(out)
-        val density = 2.4f
+        val density = (2.4f * minOf(w, h) / 1080f).coerceAtLeast(0.5f)
         val textSizePx = (11f * density).roundToInt()
         val padPx = (12f * density).roundToInt()
         val footerH = (26f * density).roundToInt()
@@ -722,7 +981,7 @@ object ImageEnhancer {
     }
 
     private fun fmtFocal(raw: String): String {
-        val mm = raw.toFloatOrNull()?.roundToInt() ?: 27
+        val mm = IsoTuning.parseRational(raw)?.roundToInt() ?: 27
         return "${mm}mm"
     }
 
@@ -744,30 +1003,33 @@ object ImageEnhancer {
      * Center-crops a bitmap to the requested output aspect ratio (the sensor captures
      * at 4:3 for max resolution, then this gives the user's chosen 16:9 / 1:1 frame).
      */
-    fun cropToAspectRatio(bitmap: Bitmap, aspect: CaptureAspectRatio): Bitmap {
+    fun cropDimensionsFor(width: Int, height: Int, aspect: CaptureAspectRatio): Pair<Int, Int> {
+        if (width <= 0 || height <= 0) return width to height
         val ratio = aspect.ratioValue
+        // 16:9 and 9:16 are explicit orientations; 4:3 and 1:1 follow the capture's
+        // natural portrait/landscape orientation (4:3 -> 3:4 on upright photos).
+        val target = when (aspect) {
+            CaptureAspectRatio.RATIO_9_16 -> 9f / 16f
+            CaptureAspectRatio.RATIO_16_9 -> 16f / 9f
+            else -> if (height > width) 1f / ratio else ratio
+        }
+        val current = width.toFloat() / height.toFloat()
+        if (abs(current - target) < 0.008f) return width to height
+        return if (current > target) {
+            (height * target).roundToInt().coerceIn(1, width) to height
+        } else {
+            width to (width / target).roundToInt().coerceIn(1, height)
+        }
+    }
+
+    fun cropToAspectRatio(bitmap: Bitmap, aspect: CaptureAspectRatio): Bitmap {
         val w = bitmap.width
         val h = bitmap.height
-        val target = if (h > w) 1f / ratio else ratio
-        val current = w.toFloat() / h.toFloat()
-        if (abs(current - target) < 0.008f) return bitmap
-        val newW: Int
-        val newH: Int
-        if (current > target) {
-            newH = h
-            newW = (h * target).roundToInt().coerceIn(1, w)
-        } else {
-            newW = w
-            newH = (w / target).roundToInt().coerceIn(1, h)
-        }
+        val (newW, newH) = cropDimensionsFor(w, h, aspect)
+        if (newW == w && newH == h) return bitmap
         val x = ((w - newW) / 2).coerceAtLeast(0)
         val y = ((h - newH) / 2).coerceAtLeast(0)
-        val cropped = Bitmap.createBitmap(bitmap, x, y, newW, newH)
-        if (cropped !== bitmap) {
-            bitmap.recycle()
-            return cropped
-        }
-        return bitmap
+        return Bitmap.createBitmap(bitmap, x, y, newW, newH)
     }
 
     /**
@@ -818,10 +1080,27 @@ object ImageEnhancer {
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
             else -> return bitmap
         }
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
+
+    /** Reads ISO and shutter speed written by CameraX into the captured JPEG. */
+    fun readExifExposure(filePath: String): ExifExposure = runCatching {
+        val exif = ExifInterface(filePath)
+        ExifExposure(
+            iso = IsoTuning.parseIso(exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)),
+            shutterSec = IsoTuning.parseRational(exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME))
+        )
+    }.getOrDefault(ExifExposure())
 
     /**
      * Computes a fast LiveAnalysis snapshot directly from an Android Bitmap
@@ -845,6 +1124,12 @@ object ImageEnhancer {
         var sumG = 0.0
         var sumB = 0.0
         var sumSat = 0.0
+        var centerWarmSum = 0.0
+        var centerWarmN = 0
+        var upperWarmSum = 0.0
+        var upperWarmN = 0
+        var lowerWarmSum = 0.0
+        var lowerWarmN = 0
         var clipped = 0
         var crushed = 0
         var upperBlue = 0
@@ -867,6 +1152,7 @@ object ImageEnhancer {
                 sumR += r
                 sumG += g
                 sumB += b
+                val warmthSample = (r - b) / 255f
 
                 val maxC = max(r, max(g, b))
                 val minC = min(r, min(g, b))
@@ -884,6 +1170,18 @@ object ImageEnhancer {
                 } else {
                     borderY += luma
                     borderN++
+                }
+                if (nx in 0.22f..0.78f && ny in 0.18f..0.82f) {
+                    centerWarmSum += warmthSample
+                    centerWarmN++
+                }
+                if (ny < 0.42f) {
+                    upperWarmSum += warmthSample
+                    upperWarmN++
+                }
+                if (ny > 0.58f) {
+                    lowerWarmSum += warmthSample
+                    lowerWarmN++
                 }
 
                 if (ny < 0.38f) {
@@ -911,6 +1209,9 @@ object ImageEnhancer {
         val avgG = (sumG / count).toFloat()
         val avgB = (sumB / count).toFloat()
         val warmth = ((avgR - avgB) / 255f).coerceIn(-1f, 1f)
+        val centerWarmth = if (centerWarmN > 0) (centerWarmSum / centerWarmN).toFloat().coerceIn(-1f, 1f) else 0f
+        val upperWarmth = if (upperWarmN > 0) (upperWarmSum / upperWarmN).toFloat().coerceIn(-1f, 1f) else 0f
+        val lowerWarmth = if (lowerWarmN > 0) (lowerWarmSum / lowerWarmN).toFloat().coerceIn(-1f, 1f) else 0f
         val clippedPct = (clipped * 100f) / count
         val crushedPct = (crushed * 100f) / count
         val satMean = (sumSat / count).toFloat()
@@ -929,6 +1230,12 @@ object ImageEnhancer {
             clippedPct > 11f || meanY > 190f -> SceneType.HARSH_SUN
             stdY < 26f && sharp < 0.22f -> SceneType.HAZY_LENS
             upperBlueScore > 0.26f && meanY > 105f -> SceneType.LANDSCAPE
+            meanY in 115f..248f && satMean < 0.20f && stdY > 34f &&
+                sharp > 0.34f && clippedPct < 6f -> SceneType.DOCUMENT
+            upperWarmth > 0.16f && warmth > 0.15f && meanY in 80f..195f &&
+                satMean > 0.26f && upperBlueScore < 0.26f -> SceneType.SUNSET
+            centerWarmth > 0.15f && lowerWarmth > 0.10f && warmth > 0.12f &&
+                satMean > 0.24f && centerWarmth >= upperWarmth + 0.03f -> SceneType.FOOD_HOT
             warmth > 0.14f && satMean > 0.26f -> SceneType.FOOD_WARM
             else -> SceneType.BALANCED
         }
@@ -944,6 +1251,9 @@ object ImageEnhancer {
             avgG = avgG,
             avgB = avgB,
             warmthScore = warmth,
+            centerWarmth = centerWarmth,
+            upperWarmth = upperWarmth,
+            lowerWarmth = lowerWarmth,
             saturationMean = satMean,
             upperBlueScore = upperBlueScore,
             sharpnessMetric = sharp,

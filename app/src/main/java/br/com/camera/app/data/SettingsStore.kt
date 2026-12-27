@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import br.com.camera.app.model.CameraSettings
 import br.com.camera.app.model.CaptureAspectRatio
 import br.com.camera.app.model.EnhancementRecipe
+import br.com.camera.app.model.FipStyle
 import br.com.camera.app.model.GridOverlayType
 import br.com.camera.app.model.VideoStabilizationMode
 import kotlinx.coroutines.flow.Flow
@@ -42,6 +43,7 @@ class SettingsStore(private val context: Context) {
         val ASPECT_RATIO = stringPreferencesKey("aspect_ratio")
         val JPEG_QUALITY = intPreferencesKey("jpeg_quality")
         val COLOR_PROFILE = stringPreferencesKey("color_profile")
+        val FIP_STYLE = stringPreferencesKey("fip_style")
         val AUTO_OPEN_STUDIO = booleanPreferencesKey("auto_open_studio")
         val HAPTICS = booleanPreferencesKey("haptic_feedback")
         val SHUTTER_SOUND = booleanPreferencesKey("shutter_sound")
@@ -66,6 +68,8 @@ class SettingsStore(private val context: Context) {
         val HANDS_FREE = booleanPreferencesKey("hand_free_capture")
         val VOICE_COMMANDS = booleanPreferencesKey("voice_commands")
         val GPS_EXIF = booleanPreferencesKey("save_location_exif")
+        val FACE_TRACKING = booleanPreferencesKey("face_tracking_enabled")
+        val FACE_AUTO_FOCUS = booleanPreferencesKey("face_auto_focus")
         val FAVORITE_RECIPES = stringPreferencesKey("favorite_recipes")
     }
 
@@ -222,6 +226,8 @@ class SettingsStore(private val context: Context) {
                 ?: CaptureAspectRatio.RATIO_4_3,
             jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 100,
             colorProfile = runCatching { br.com.camera.app.processing.ColorProfile.valueOf(prefs[Keys.COLOR_PROFILE] ?: "SRGB") }.getOrDefault(br.com.camera.app.processing.ColorProfile.SRGB),
+            fipStyle = prefs[Keys.FIP_STYLE]?.let { runCatching { FipStyle.valueOf(it) }.getOrNull() }
+                ?: FipStyle.DEFAULT,
             autoOpenStudio = prefs[Keys.AUTO_OPEN_STUDIO] ?: false,
             hapticFeedback = prefs[Keys.HAPTICS] ?: true,
             shutterSound = prefs[Keys.SHUTTER_SOUND] ?: false,
@@ -247,7 +253,9 @@ class SettingsStore(private val context: Context) {
             showFocusPeaking = prefs[Keys.PEAKING] ?: false,
             handFreeCapture = prefs[Keys.HANDS_FREE] ?: false,
             voiceCommands = prefs[Keys.VOICE_COMMANDS] ?: false,
-            saveLocationExif = prefs[Keys.GPS_EXIF] ?: false
+            saveLocationExif = prefs[Keys.GPS_EXIF] ?: false,
+            faceTrackingEnabled = prefs[Keys.FACE_TRACKING] ?: true,
+            faceAutoFocus = prefs[Keys.FACE_AUTO_FOCUS] ?: true
         )
     }
 
@@ -263,6 +271,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.ASPECT_RATIO] = settings.aspectRatio.name
             prefs[Keys.JPEG_QUALITY] = settings.jpegQuality
             prefs[Keys.COLOR_PROFILE] = settings.colorProfile.name
+            prefs[Keys.FIP_STYLE] = settings.fipStyle.name
             prefs[Keys.AUTO_OPEN_STUDIO] = settings.autoOpenStudio
             prefs[Keys.HAPTICS] = settings.hapticFeedback
             prefs[Keys.SHUTTER_SOUND] = settings.shutterSound
@@ -287,6 +296,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.HANDS_FREE] = settings.handFreeCapture
             prefs[Keys.VOICE_COMMANDS] = settings.voiceCommands
             prefs[Keys.GPS_EXIF] = settings.saveLocationExif
+            prefs[Keys.FACE_TRACKING] = settings.faceTrackingEnabled
+            prefs[Keys.FACE_AUTO_FOCUS] = settings.faceAutoFocus
         }
     }
 

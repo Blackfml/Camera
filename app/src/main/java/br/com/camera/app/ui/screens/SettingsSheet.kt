@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import br.com.camera.app.model.CameraMode
 import br.com.camera.app.model.CameraSettings
 import br.com.camera.app.model.CaptureAspectRatio
 import br.com.camera.app.model.DeviceDiagnostics
@@ -306,10 +307,22 @@ fun SettingsSheet(
             ) { onUpdate(settings.copy(smartAutoCapture = it), false) }
 
             SettingToggle(
+                title = "Rastreamento de rostos",
+                subtitle = "Mostra círculos suaves nos rostos detectados ao vivo",
+                checked = settings.faceTrackingEnabled
+            ) { onUpdate(settings.copy(faceTrackingEnabled = it), false) }
+
+            SettingToggle(
+                title = "Auto-foco no rosto",
+                subtitle = "AF/AE acompanha o rosto principal (respeita foco manual/travado)",
+                checked = settings.faceAutoFocus
+            ) { onUpdate(settings.copy(faceAutoFocus = it), false) }
+
+            SettingToggle(
                 title = "Histograma ao Vivo",
                 subtitle = "Gráfico de exposição no canto do visor",
                 checked = settings.showHistogram
-            ) { onUpdate(settings.copy(showHistogram = it), false) }
+            ) { onUpdate(settings.copy(showHistogram = it), camState?.mode == CameraMode.VIDEO) }
 
             SettingToggle(
                 title = "Vibração Tátil",
@@ -396,8 +409,8 @@ fun SettingsSheet(
             if (diagnostics.supportsRawDng) {
                 SettingToggle("RAW / DNG", "Salva também o negativo RAW quando disponível", settings.rawDngEnabled) { onUpdate(settings.copy(rawDngEnabled = it), true) }
             }
-            SettingToggle("Zebra de superexposição", "Listras nas áreas estouradas", settings.showZebraStripes) { onUpdate(settings.copy(showZebraStripes = it), false) }
-            SettingToggle("Foco peaking", "Destaca bordas em foco no visor", settings.showFocusPeaking) { onUpdate(settings.copy(showFocusPeaking = it), false) }
+            SettingToggle("Zebra de superexposição", "Listras nas áreas estouradas", settings.showZebraStripes) { onUpdate(settings.copy(showZebraStripes = it), camState?.mode == CameraMode.VIDEO) }
+            SettingToggle("Foco peaking", "Destaca bordas em foco no visor", settings.showFocusPeaking) { onUpdate(settings.copy(showFocusPeaking = it), camState?.mode == CameraMode.VIDEO) }
             SettingToggle("Modo uma mão", "Aproxima os controles principais do polegar", settings.oneHandMode) { onUpdate(settings.copy(oneHandMode = it), false) }
             SettingToggle("Captura mãos livres", "Dispara por palmas", settings.handFreeCapture) { onUpdate(settings.copy(handFreeCapture = it), false) }
             SettingToggle("Comandos de voz", "Diga \"foto\", \"trocar câmera\" ou \"vídeo\" (usa microfone)", settings.voiceCommands) { onUpdate(settings.copy(voiceCommands = it), false) }
@@ -447,7 +460,8 @@ fun SettingsSheet(
                 Spacer(Modifier.height(6.dp))
                 DiagRow("Aparelho", "${diagnostics.manufacturer} ${diagnostics.model} (Android ${diagnostics.androidVersion})")
                 DiagRow("Camera2 API", diagnostics.hardwareLevel)
-                DiagRow("Resolução Máx. JPEG", diagnostics.maxJpegResolution)
+                DiagRow("Resolução Máx. real", diagnostics.maxJpegResolution)
+                DiagRow("Ultra-wide 0.6×", diagnostics.wideDiagnostic)
                 DiagRow("OIS (Estabilização)", if (diagnostics.supportsOis) "Suportado" else "Não reportado")
                 DiagRow("Controle Manual ISO/Vel", if (diagnostics.supportsManualSensor) "Suportado" else "Parcial (EV/WB)")
                 DiagRow("RAW / DNG", if (diagnostics.supportsRawDng) "Suportado" else "Bloqueado pelo fabricante")
@@ -460,6 +474,17 @@ fun SettingsSheet(
                         if (isEmpty()) append("Motor próprio G99 ativo")
                     }.trim()
                 )
+                if (diagnostics.resolutionDiagnostics.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Resoluções por lente (Camera2):", color = CameraColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    diagnostics.resolutionDiagnostics.forEach { line ->
+                        Text("• $line", color = CameraColors.TextSecondary, fontSize = 9.sp, lineHeight = 12.sp)
+                    }
+                    if (diagnostics.auxiliaryDiagnostics.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(diagnostics.auxiliaryDiagnostics, color = CameraColors.TextMuted, fontSize = 9.sp, lineHeight = 12.sp)
+                    }
+                }
                 if (diagnostics.availableLenses.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     Text("Lentes detectadas:", color = CameraColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -481,7 +506,10 @@ fun SettingsSheet(
                             appendLine("camera Diagnóstico")
                             appendLine("Aparelho: ${diagnostics.manufacturer} ${diagnostics.model} (Android ${diagnostics.androidVersion})")
                             appendLine("Camera2 API: ${diagnostics.hardwareLevel}")
-                            appendLine("Resolução Máx. JPEG: ${diagnostics.maxJpegResolution}")
+                            appendLine("Resolução Máx. real: ${diagnostics.maxJpegResolution}")
+                            appendLine("Ultra-wide 0.6x: ${diagnostics.wideDiagnostic}")
+                            appendLine("Diagnóstico de resoluções: ${diagnostics.resolutionDiagnostics.joinToString(" || ")}")
+                            appendLine("Auxiliares: ${diagnostics.auxiliaryDiagnostics}")
                             appendLine("OIS: ${diagnostics.supportsOis}")
                             appendLine("Manual ISO/Vel: ${diagnostics.supportsManualSensor}")
                             appendLine("RAW/DNG: ${diagnostics.supportsRawDng}")

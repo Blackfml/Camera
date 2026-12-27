@@ -4,8 +4,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,19 +18,23 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -37,7 +43,12 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -45,7 +56,7 @@ import androidx.compose.ui.unit.sp
 import br.com.camera.app.camera.LevelState
 import br.com.camera.app.model.EnhancementRecipe
 import br.com.camera.app.model.GridOverlayType
-import br.com.camera.app.model.PhotoPreset
+import br.com.camera.app.model.TrackedFace
 import br.com.camera.app.ui.theme.CameraColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -315,59 +326,54 @@ fun MiniHistogram(
 }
 
 /**
- * Approximates the selected color profile live on the viewfinder.
- * Uses the preset's recipe (temperature/tint/saturation) to overlay a subtle
- * translucent grade so you frame feeling the mood of the final photo.
+ * Desenha os rostos detectados pelo Camera2 (SIMPLE face detection) nas mesmas
+ * coordenadas normalizadas calculadas no CameraController, já com rotação/espelho
+ * e ajuste de FILL_CENTER aplicados.
  */
 @Composable
-fun LivePresetTint(
-    preset: PhotoPreset,
+fun FaceTrackingOverlay(
+    faces: List<TrackedFace>,
     modifier: Modifier = Modifier
 ) {
-    LiveRecipeTint(
-        recipe = preset.baseRecipe,
-        monochrome = preset.isMonochrome,
-        modifier = modifier
-    )
-}
-
-/**
- * Approximates any enhancement recipe live on the viewfinder (presets and Auto IA).
- * The overlay is intentionally subtle and its strength scales with how far the recipe
- * moves colour/exposure from neutral, so Auto IA shows a live "mood" without washing out.
- */
-@Composable
-fun LiveRecipeTint(
-    recipe: EnhancementRecipe,
-    monochrome: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    val warm = recipe.temperature.coerceIn(-0.5f, 0.5f)
-    val tint = recipe.tint.coerceIn(-0.5f, 0.5f)
-    val satShift = (recipe.saturation + recipe.vibrance * 0.65f).coerceIn(-1f, 1f)
-    val strength = (abs(warm) * 1.4f + abs(tint) * 0.8f + abs(satShift) * 0.6f +
-        recipe.exposureEv * 0.4f + recipe.contrast * 0.5f).coerceIn(0f, 1f)
-
-    val r = (255f + warm * 130f + tint * 50f).roundToInt().coerceIn(0, 255)
-    val g = (255f - tint * 70f).roundToInt().coerceIn(0, 255)
-    val b = (255f - warm * 130f + tint * 50f).roundToInt().coerceIn(0, 255)
-
+    if (faces.isEmpty()) return
     Canvas(modifier = modifier.fillMaxSize()) {
-        if (monochrome) {
-            drawRect(Color.Black.copy(alpha = 0.14f + strength * 0.16f))
-        } else {
-            drawRect(
-                Color(
-                    red = r / 255f,
-                    green = g / 255f,
-                    blue = b / 255f,
-                    alpha = (0.04f + strength * 0.14f).coerceIn(0f, 0.22f)
+        faces.forEachIndexed { index, face ->
+            val b = face.bounds
+            val fw = b.width()
+            val fh = b.height()
+            if (fw <= 0.001f || fh <= 0.001f) return@forEachIndexed
+            val left = b.left * size.width
+            val top = b.top * size.height
+            val width = fw * size.width
+            val height = fh * size.height
+            if (left > size.width || top > size.height || left + width < 0f || top + height < 0f) {
+                return@forEachIndexed
+            }
+            val main = index == 0
+            val color = if (main) CameraColors.Amber else Color.White.copy(alpha = 0.62f)
+            val stroke = if (main) 2.dp.toPx() else 1.4.dp.toPx()
+            // Soft face oval ring instead of a harsh rectangle.
+            val ovalW = width * 1.04f
+            val ovalH = height * 1.14f
+            val ovalLeft = left + (width - ovalW) / 2f
+            val ovalTop = top + (height - ovalH) / 2f
+            drawOval(
+                color = color.copy(alpha = if (main) 0.72f else 0.42f),
+                topLeft = Offset(ovalLeft, ovalTop),
+                size = Size(ovalW, ovalH),
+                style = Stroke(
+                    width = stroke,
+                    pathEffect = if (main) null else PathEffect.dashPathEffect(
+                        floatArrayOf(8.dp.toPx(), 5.dp.toPx()),
+                        0f
+                    )
                 )
             )
-            if (satShift > 0.02f && recipe.exposureEv >= -0.02f) {
-                // gentle luminous lift hints boosted colour without creating a milky veil
-                drawRect(Color.White.copy(alpha = (satShift * 0.045f).coerceIn(0f, 0.045f)))
-            }
+            drawCircle(
+                color = color.copy(alpha = 0.9f),
+                radius = if (main) 2.2.dp.toPx() else 1.6.dp.toPx(),
+                center = Offset(left + width / 2f, ovalTop + ovalH * 0.12f)
+            )
         }
     }
 }
@@ -377,12 +383,15 @@ fun FocusReticle(
     x: Float,
     y: Float,
     locked: Boolean,
-    evText: String?
+    evText: String?,
+    onEvReset: (() -> Unit)? = null
 ) {
     val color = if (locked) CameraColors.Amber else Color.White
+    val density = LocalDensity.current
+    val halfPx = with(density) { 36.dp.roundToPx() }
     Box(
         modifier = Modifier
-            .offset { IntOffset((x - 108f).roundToInt(), (y - 108f).roundToInt()) }
+            .offset { IntOffset((x - halfPx).roundToInt(), (y - halfPx).roundToInt()) }
             .size(72.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -415,6 +424,15 @@ fun FocusReticle(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .offset(y = 20.dp)
+                    .then(
+                        if (onEvReset != null) {
+                            Modifier.pointerInput(onEvReset) {
+                                detectTapGestures(onDoubleTap = { onEvReset() })
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clip(RoundedCornerShape(4.dp))
                     .background(CameraColors.GlassPill)
                     .padding(horizontal = 5.dp, vertical = 1.dp)
@@ -424,8 +442,9 @@ fun FocusReticle(
 }
 
 /**
- * Vertical EV slider attached to the focus square (like iPhone / GCam):
- * tap to focus, then slide the finger up/down to brighten or darken instantly.
+ * Vertical EV slider attached to the right side of the focus square. It flips to the
+ * left side near the right screen edge and stays inside the viewport. Drag coordinates
+ * are converted to dp and accumulated so slow drags reach every EV third-stop.
  */
 @Composable
 fun FocusEvSlider(
@@ -440,41 +459,106 @@ fun FocusEvSlider(
 ) {
     val evVal = evIndex * evStep
     val label = String.format("%+.1f", evVal)
+    val currentEv by rememberUpdatedState(evIndex)
+    val currentOnEvChange by rememberUpdatedState(onEvChange)
+    val haptics = LocalHapticFeedback.current
+    val zeroIndex = 0.coerceIn(evMin, evMax)
+    val fraction = ((evIndex - evMin).toFloat() / (evMax - evMin).coerceAtLeast(1))
+        .coerceIn(0f, 1f)
 
-    Box(
-        modifier = modifier
-            .offset { IntOffset((x - 24f).roundToInt(), (y - 78f).roundToInt()) }
-            .width(34.dp)
-            .height(146.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(CameraColors.GlassPill)
-            .border(0.7.dp, CameraColors.GlassBorder, RoundedCornerShape(18.dp))
-            .pointerInput(Unit) {
-                detectVerticalDragGestures(
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        val step = if (evStep > 0f) evStep else 1f / 3f
-                        val delta = (-dragAmount / 42.dp.toPx() / step)
-                        val newIdx = (evIndex + delta).roundToInt().coerceIn(evMin, evMax)
-                        if (newIdx != evIndex) onEvChange(newIdx)
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val edge = with(density) { 8.dp.roundToPx() }.toFloat()
+        val gap = with(density) { 8.dp.roundToPx() }.toFloat()
+        val reticleHalf = with(density) { 33.dp.roundToPx() }.toFloat()
+        val sliderW = with(density) { 34.dp.roundToPx() }.toFloat()
+        val sliderH = with(density) { 146.dp.roundToPx() }.toFloat()
+        val maxW = constraints.maxWidth.toFloat()
+        val maxH = constraints.maxHeight.toFloat()
+        val placeRight = x + reticleHalf + gap + sliderW <= maxW - edge
+        val desiredLeft = if (placeRight) x + reticleHalf + gap else x - reticleHalf - gap - sliderW
+        val left = desiredLeft.coerceIn(edge, (maxW - sliderW - edge).coerceAtLeast(edge))
+        val top = (y - sliderH / 2f).coerceIn(edge, (maxH - sliderH - edge).coerceAtLeast(edge))
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
+                .width(34.dp)
+                .height(146.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(CameraColors.GlassPill)
+                .border(0.7.dp, CameraColors.GlassBorder, RoundedCornerShape(18.dp))
+                .pointerInput(evMin, evMax) {
+                    var lastDown = 0L
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitPointerEvent(PointerEventPass.Initial)
+                                .changes.firstOrNull { it.changedToDown() } ?: continue
+                            val now = down.uptimeMillis
+                            if (now - lastDown in 1L..320L) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                currentOnEvChange(zeroIndex)
+                                lastDown = 0L
+                            } else {
+                                lastDown = now
+                            }
+                        }
                     }
+                }
+                .pointerInput(evMin, evMax, evStep) {
+                    var dragAccum = 0f
+                    var workingIndex = evIndex
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            workingIndex = currentEv
+                            dragAccum = 0f
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val step = if (evStep > 0f) evStep else 1f / 3f
+                            dragAccum += (-dragAmount / (42.dp.toPx() * step))
+                            val delta = dragAccum.roundToInt()
+                            if (delta != 0) {
+                                dragAccum -= delta
+                                val next = (workingIndex + delta).coerceIn(evMin, evMax)
+                                if (next != workingIndex) {
+                                    workingIndex = next
+                                    currentOnEvChange(next)
+                                }
+                            }
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = Icons.Rounded.WbSunny,
+                    contentDescription = "Ajustar exposição",
+                    tint = CameraColors.Amber,
+                    modifier = Modifier.size(14.dp)
                 )
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("EV", color = CameraColors.TextSecondary, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-            Text(label, color = CameraColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-            Spacer(Modifier.height(2.dp))
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .height(70.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(CameraColors.GlassBorder)
-            )
-            Spacer(Modifier.height(2.dp))
-            Text("⇕", color = CameraColors.TextMuted, fontSize = 12.sp)
+                Text(label, color = CameraColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .width(5.dp)
+                        .height(80.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(CameraColors.GlassBorder)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .offset(y = 69.dp * fraction)
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(CameraColors.Amber)
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("EV", color = CameraColors.TextSecondary, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }

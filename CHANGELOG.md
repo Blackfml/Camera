@@ -1,5 +1,41 @@
 # Changelog
 
+## v1.8.0 (versionCode 12)
+
+### Modo FIP
+- Novo modo `FIP` com perfil Camera2 FAST, zoom 1×, bracketing assimétrico `0 / -1,5 / +0,7 EV` condicional (viés de realces em backlight/sol forte), restauração de EV e AE convergente com timeout de 350 ms.
+- Pipeline computacional local `FipEngine`: alinhamento em dois estágios, fusão linear com supressão de ghosting, LTM local 1/8, shoulder fílmico, LUT gamma, proteção de pele/céu/verdes, denoise/sharpen por ISO, clarity e grain determinístico.
+- Quatro estilos (Padrão, Contraste, Quente, Frio) com receita de preview própria, barra `FipStyleBar`, badge/pill de processamento e bloqueio de presets/EV manual no modo FIP.
+- Ultra HDR (API 34+) com detecção de capability e fallback automático para JPEG de alta qualidade; original preservado e fila `pendingFipCaptures` para capturas consecutivas.
+- 10 testes JVM para bracketing, ISO, estilos, curvas tonais, máscara de pele e alinhamento; perfil de cor P3 mantido como opção após o processamento.
+
+### Resolução e diagnóstico
+- `DeviceInspector` coleta JPEG padrão, high-resolution, `SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION`, RAW/RAW máximo, pixel array, UHR, `CONTROL_ZOOM_RATIO_RANGE`, câmeras físicas declaradas e IDs auxiliares; a resolução máxima real (12.5 MP / 4080×3060 no Redmi Note 13 Pro) aparece em Configurações e no texto copiado.
+- `ImageCapture` usa resolução 4:3 máxima com `PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE`; captura/descrição do MediaStore guarda a resolução efetiva, e a Galeria e o Estúdio exibem `MP • largura×altura`.
+- Galeria consulta `WIDTH`/`HEIGHT` do MediaStore e mostra a resolução real em cada miniatura; Estúdio lê a resolução original da fonte antes do downscale de preview.
+
+### Ultra-wide e câmeras físicas
+- IDs de ultra-wide são validados contra as câmeras acessíveis do CameraX; câmeras físicas não lógicas usam `setPhysicalCameraId` em Preview, ImageCapture, ImageAnalysis e VideoCapture, e candidatas bloqueadas/não expostas ficam registradas no diagnóstico.
+- Removido o falso 0.6× frontal por software (`FIT_CENTER`/crop 16:9 ignorado); zoom mínimo nativo ou 0.6× só aparece quando há lente wide acessível. Seletor de zoom perdeu o texto duplicado e ganhou pills `0.6×/1×/2×/4×`.
+
+### Rostos e foco
+- Estatísticas Camera2 `STATISTICS_FACE_DETECT_MODE_SIMPLE` habilitadas quando suportadas, com callback por sessão, geração de bind para descartar resultados antigos, mapeamento por crop/active array/orientação/espelho/FILL_CENTER e EMA no ViewModel.
+- Overlay de rostos no visor, auto-foco e AE no rosto principal com throttle de 1,6 s/respeito a travas/manual/captura, e novos toggles de Configurações para rastreamento e auto-foco facial.
+- Correção do `FocusReticle`/`FocusEvSlider`: offset em dp, slider vertical ao lado do retângulo (invertendo na borda direita), ícone de sol, thumb contínuo e drag em dp com acumulação de terços de EV.
+
+### Exposição, Auto EV e captura
+- `applyManualSettings` aplica AE/AWB/EV juntos via `CaptureRequestOptions`; após captura, zoom, bind, cancelamento de foco ou auto-cancel de 4 s os controles são reaplicados. Bracketing HDR+/Noite usa `applyExposureCompensationAndCapture` atômico.
+- Auto EV usa EMA de `LiveAnalysis`, histerese e um override manual que impede sobrescrita; double-tap no indicador EV (ou reset) volta ao automático.
+- Receita `AUTO_AI` congelada no shutter é usada no pós-processamento; preview também congela durante captura/processamento.
+
+### Interface e preview
+- `PreviewView` recebe `RenderEffect` real: RuntimeShader AGSL no Android 13+ e ColorMatrix no Android 12/12L; removidos os overlays translúcidos que simulavam cor.
+- Barra superior com pills translúcidos compactos, Golden Hour reposicionado para não colidir com Coach/gravação, deck inferior com gradiente mais leve, ferramentas roláveis em todos os modos e sem botão Galeria duplicado.
+- Badge Auto IA/chip de vídeo reposicionados em relação ao zoom, toque no visor fecha painéis abertos, `enableEdgeToEdge` com barras escuras/transparentes e textos de ferramentas em linha única.
+
+### Testes
+- Novos testes para o rótulo de resolução real, FIP (10), alinhamento/processamento, vídeo, periféricos e casos inválidos; suíte JVM com 42 testes mantida.
+
 ## v1.7.0 (versionCode 11)
 
 ### Captura e processamento

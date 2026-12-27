@@ -135,8 +135,32 @@ object SmartCoach {
             )
         }
 
+        // 8b. Sunset / golden sky
+        if (analysis.scene == SceneType.SUNSET) {
+            return CoachingTip(
+                id = "sunset_ready",
+                headline = "Pôr do sol detectado! Proteja o céu",
+                detail = "Toque no céu e deslize o EV para -0.3 ou -0.7 para manter o laranja sem estourar os realces.",
+                actionLabel = if (currentPreset != PhotoPreset.VIVID_LANDSCAPE) "Perfil Paisagem" else null,
+                suggestedPreset = if (currentPreset != PhotoPreset.VIVID_LANDSCAPE) PhotoPreset.VIVID_LANDSCAPE else null,
+                severity = TipSeverity.CREATIVE
+            )
+        }
+
+        // 8c. Document / text
+        if (analysis.scene == SceneType.DOCUMENT) {
+            return CoachingTip(
+                id = "document_ready",
+                headline = "Documento detectado: alinhe e evite sombra",
+                detail = "Enquadre as quatro bordas na grade e toque para focar no texto. Use luz lateral suave para não refletir.",
+                actionLabel = if (currentGrid != GridOverlayType.THIRDS) "Grade 3×3" else null,
+                suggestedGrid = if (currentGrid != GridOverlayType.THIRDS) GridOverlayType.THIRDS else null,
+                severity = TipSeverity.GOOD
+            )
+        }
+
         // 9. Warm / Food scene
-        if (analysis.scene == SceneType.FOOD_WARM) {
+        if (analysis.scene == SceneType.FOOD_HOT || analysis.scene == SceneType.FOOD_WARM) {
             return CoachingTip(
                 id = "food_tip",
                 headline = "Luz quente ótima p/ comida ou produto",

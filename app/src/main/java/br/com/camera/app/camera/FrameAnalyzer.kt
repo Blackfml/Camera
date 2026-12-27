@@ -16,10 +16,19 @@ import kotlin.math.sqrt
  */
 class FrameAnalyzer(
     private val faceCountProvider: () -> Int = { 0 },
-    private val onAnalysis: (LiveAnalysis) -> Unit
+    private val onAnalysis: (LiveAnalysis) -> Unit,
+    zebraEnabled: Boolean = false,
+    peakingEnabled: Boolean = false
 ) : ImageAnalysis.Analyzer {
 
+    @Volatile private var zebraMaskEnabled: Boolean = zebraEnabled
+    @Volatile private var peakingMaskEnabled: Boolean = peakingEnabled
     private var lastAnalyzedMs = 0L
+
+    fun setMaskFlags(zebra: Boolean, peaking: Boolean) {
+        zebraMaskEnabled = zebra
+        peakingMaskEnabled = peaking
+    }
     private val histogramBins = IntArray(32)
     private val normalizedHistogram = FloatArray(32)
 
@@ -56,8 +65,10 @@ class FrameAnalyzer(
             val sampledRows = (height + stepY - 1) / stepY
             val maskWidth = if (rotation == 90 || rotation == 270) sampledRows else sampledCols
             val maskHeight = if (rotation == 90 || rotation == 270) sampledCols else sampledRows
-            val zebraMask = BooleanArray(maskWidth * maskHeight)
-            val peakingMask = BooleanArray(maskWidth * maskHeight)
+            val zebraOn = zebraMaskEnabled
+            val peakingOn = peakingMaskEnabled
+            val zebraMask = if (zebraOn) BooleanArray(maskWidth * maskHeight) else BooleanArray(0)
+            val peakingMask = if (peakingOn) BooleanArray(maskWidth * maskHeight) else BooleanArray(0)
 
             histogramBins.fill(0)
 
@@ -74,6 +85,12 @@ class FrameAnalyzer(
             var sumG = 0.0
             var sumB = 0.0
             var sumSat = 0.0
+            var centerWarmSum = 0.0
+            var centerWarmN = 0
+            var upperWarmSum = 0.0
+            var upperWarmN = 0
+            var lowerWarmSum = 0.0
+            var lowerWarmN = 0
             var upperBlueCount = 0
             var upperCount = 0
             var edgeEnergy = 0.0
@@ -114,6 +131,7 @@ class FrameAnalyzer(
                     sumR += r
                     sumG += g
                     sumB += b
+                    val warmthSample = (r - b) / 255f
 
                     val maxC = max(r, max(g, b))
                     val minC = min(r, min(g, b))
@@ -157,11 +175,25 @@ class FrameAnalyzer(
                         borderSumY += yVal
                         borderCount++
                     }
+                    if (nx in 0.22f..0.78f && ny in 0.18f..0.82f) {
+                        centerWarmSum += warmthSample
+                        centerWarmN++
+                    }
+                    if (ny < 0.42f) {
+                        upperWarmSum += warmthSample
+                        upperWarmN++
+                    }
+                    if (ny > 0.58f) {
+                        lowerWarmSum += warmthSample
+                        lowerWarmN++
+                    }
 
-                    val maskX = (nx * maskWidth).toInt().coerceIn(0, maskWidth - 1)
-                    val maskY = (ny * maskHeight).toInt().coerceIn(0, maskHeight - 1)
-                    val maskIndex = maskY * maskWidth + maskX
-                    if (yVal >= 246) zebraMask[maskIndex] = true
+                    val maskIndex = if (zebraOn || peakingOn) {
+                        val maskX = (nx * maskWidth).toInt().coerceIn(0, maskWidth - 1)
+                        val maskY = (ny * maskHeight).toInt().coerceIn(0, maskHeight - 1)
+                        maskY * maskWidth + maskX
+                    } else -1
+                    if (zebraOn && yVal >= 246) zebraMask[maskIndex] = true
 
                     if (ny < 0.38f) {
                         upperCount++
@@ -177,7 +209,7 @@ class FrameAnalyzer(
                         val grad = abs(yRight - yVal)
                         edgeEnergy += grad
                         edgeSamples++
-                        if (grad >= 24) peakingMask[maskIndex] = true
+                        if (peakingOn && grad >= 24) peakingMask[maskIndex] = true
 
                         // Visual weight centroid (prefers textured/brighter areas)
                         val w = grad + (yVal * 0.08)
@@ -205,6 +237,9 @@ class FrameAnalyzer(
                 val avgG = (sumG / count).toFloat()
                 val avgB = (sumB / count).toFloat()
                 val warmth = ((avgR - avgB) / 255f).coerceIn(-1f, 1f)
+                val centerWarmth = if (centerWarmN > 0) (centerWarmSum / centerWarmN).toFloat().coerceIn(-1f, 1f) else 0f
+                val upperWarmth = if (upperWarmN > 0) (upperWarmSum / upperWarmN).toFloat().coerceIn(-1f, 1f) else 0f
+                val lowerWarmth = if (lowerWarmN > 0) (lowerWarmSum / lowerWarmN).toFloat().coerceIn(-1f, 1f) else 0f
                 val satMean = (sumSat / count).toFloat().coerceIn(0f, 1f)
                 val upperBlue = if (upperCount > 0) upperBlueCount.toFloat() / upperCount else 0f
                 val sharp = if (edgeSamples > 0) ((edgeEnergy / edgeSamples) / 28f).toFloat().coerceIn(0f, 1f) else 0.5f
@@ -226,6 +261,9 @@ class FrameAnalyzer(
                     clippedPct = clippedPct,
                     crushedPct = crushedPct,
                     warmth = warmth,
+                    centerWarmth = centerWarmth,
+                    upperWarmth = upperWarmth,
+                    lowerWarmth = lowerWarmth,
                     satMean = satMean,
                     upperBlue = upperBlue,
                     sharpness = sharp,
@@ -244,6 +282,9 @@ class FrameAnalyzer(
                         avgG = avgG,
                         avgB = avgB,
                         warmthScore = warmth,
+                        centerWarmth = centerWarmth,
+                        upperWarmth = upperWarmth,
+                        lowerWarmth = lowerWarmth,
                         saturationMean = satMean,
                         upperBlueScore = upperBlue,
                         sharpnessMetric = sharp,
@@ -274,6 +315,9 @@ class FrameAnalyzer(
         clippedPct: Float,
         crushedPct: Float,
         warmth: Float,
+        centerWarmth: Float,
+        upperWarmth: Float,
+        lowerWarmth: Float,
         satMean: Float,
         upperBlue: Float,
         sharpness: Float,
@@ -286,6 +330,12 @@ class FrameAnalyzer(
             clippedPct > 11f || meanY > 190f -> SceneType.HARSH_SUN
             stdY < 26f && sharpness < 0.22f && meanY in 75f..210f -> SceneType.HAZY_LENS
             upperBlue > 0.26f && meanY > 105f -> SceneType.LANDSCAPE
+            meanY in 115f..248f && satMean < 0.20f && stdY > 34f &&
+                sharpness > 0.34f && clippedPct < 6f -> SceneType.DOCUMENT
+            upperWarmth > 0.16f && warmth > 0.15f && meanY in 80f..195f &&
+                satMean > 0.26f && upperBlue < 0.26f -> SceneType.SUNSET
+            centerWarmth > 0.15f && lowerWarmth > 0.10f && warmth > 0.12f &&
+                satMean > 0.24f && centerWarmth >= upperWarmth + 0.03f -> SceneType.FOOD_HOT
             warmth > 0.14f && satMean > 0.26f && meanY in 95f..185f -> SceneType.FOOD_WARM
             else -> SceneType.BALANCED
         }

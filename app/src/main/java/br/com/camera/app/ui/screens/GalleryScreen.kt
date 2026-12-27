@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import br.com.camera.app.ui.CameraViewModel
@@ -57,7 +58,8 @@ private data class GalleryItem(
     val favorite: Boolean,
     val key: String,
     val presetLabel: String? = null,
-    val score: Int? = null
+    val score: Int? = null,
+    val resolution: String = ""
 )
 
 private enum class GalleryFilter(val label: String) {
@@ -93,7 +95,7 @@ private object GalleryFavoritesStore {
 fun GalleryScreen(viewModel: CameraViewModel) {
     val context = LocalContext.current
     var filter by remember { mutableStateOf(GalleryFilter.ALL) }
-    var items by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
+    var allItems by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
     var reload by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var pendingDelete by remember { mutableStateOf<GalleryItem?>(null) }
@@ -112,7 +114,7 @@ fun GalleryScreen(viewModel: CameraViewModel) {
         } else {
             val deleted = runCatching { context.contentResolver.delete(item.uri, null, null) > 0 }.getOrDefault(false)
             if (deleted) {
-                items = items.filterNot { it.key == item.key }
+                allItems = allItems.filterNot { it.key == item.key }
                 Toast.makeText(context, "Item excluído", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, "Não foi possível excluir este item", Toast.LENGTH_SHORT).show()
@@ -120,15 +122,17 @@ fun GalleryScreen(viewModel: CameraViewModel) {
         }
     }
 
-    LaunchedEffect(reload, filter) {
+    LaunchedEffect(reload) {
         loading = true
-        items = withContext(Dispatchers.IO) {
+        allItems = withContext(Dispatchers.IO) {
             val list = mutableListOf<GalleryItem>()
             val favoriteKeys = GalleryFavoritesStore.load(context)
             val projection = arrayOf(
                 MediaStore.Files.FileColumns._ID,
                 MediaStore.Files.FileColumns.MEDIA_TYPE,
-                MediaStore.Images.Media.DESCRIPTION
+                MediaStore.Images.Media.DESCRIPTION,
+                MediaStore.MediaColumns.WIDTH,
+                MediaStore.MediaColumns.HEIGHT
             )
             val args = mutableListOf(
                 MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
@@ -161,20 +165,29 @@ fun GalleryScreen(viewModel: CameraViewModel) {
                         else ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                         val key = "${if (isVideo) "video" else "image"}:$id"
                         val fav = desc.contains("fav:1") || key in favoriteKeys
-                        if (filter == GalleryFilter.PHOTOS && isVideo) continue
-                        if (filter == GalleryFilter.VIDEOS && !isVideo) continue
-                        if (filter == GalleryFilter.FAVORITES && !fav) continue
                         val parts = desc.split("|").map { it.trim() }
                         val presetLabel = parts.getOrNull(1)?.takeIf { it.isNotBlank() && it != "camera" }
                         val score = Regex("score:(\\d+)").find(desc)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                        if (filter == GalleryFilter.BEST && (score ?: 0) < 80) continue
-                        list += GalleryItem(id, uri, isVideo, desc, fav, key, presetLabel, score)
+                        val w = c.getInt(3)
+                        val h = c.getInt(4)
+                        val resolution = if (w > 0 && h > 0) br.com.camera.app.processing.MediaStoreHelper.resolutionLabel(w, h) else ""
+                        list += GalleryItem(id, uri, isVideo, desc, fav, key, presetLabel, score, resolution)
                     }
                 }
             }
             list
         }
         loading = false
+    }
+
+    val items = remember(allItems, filter) {
+        when (filter) {
+            GalleryFilter.ALL -> allItems
+            GalleryFilter.PHOTOS -> allItems.filter { !it.isVideo }
+            GalleryFilter.VIDEOS -> allItems.filter { it.isVideo }
+            GalleryFilter.FAVORITES -> allItems.filter { it.favorite }
+            GalleryFilter.BEST -> allItems.filter { (it.score ?: 0) >= 80 }
+        }
     }
 
     Column(Modifier.fillMaxSize().background(CameraColors.Obsidian).statusBarsPadding()) {
@@ -228,9 +241,9 @@ fun GalleryScreen(viewModel: CameraViewModel) {
                         pendingDelete = item
                     }, onToggleFavorite = {
                         val nowFavorite = GalleryFavoritesStore.toggle(context, item.key)
-                        items = items.map {
+                        allItems = allItems.map {
                             if (it.key == item.key) it.copy(favorite = nowFavorite) else it
-                        }.filter { filter != GalleryFilter.FAVORITES || it.favorite }
+                        }
                     })
                 }
             }
@@ -277,55 +290,66 @@ private fun GalleryCell(
             }.getOrNull()
         }
     }
-    Box(
-        Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
             .background(CameraColors.SurfaceDark)
             .border(0.5.dp, CameraColors.GlassBorder, RoundedCornerShape(10.dp))
             .clickable(onClick = onOpen)
     ) {
-        bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        Box(
-            Modifier.align(Alignment.TopStart).padding(5.dp).size(40.dp).clip(CircleShape)
-                .background(Color.Black.copy(alpha = .55f)).clickable(onClick = onToggleFavorite),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                if (item.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                if (item.favorite) "Remover dos favoritos" else "Favoritar",
-                tint = if (item.favorite) CameraColors.Amber else Color.White,
-                modifier = Modifier.size(21.dp)
-            )
-        }
-        Box(
-            Modifier.align(Alignment.BottomEnd).padding(5.dp).size(40.dp).clip(CircleShape)
-                .background(Color.Black.copy(alpha = .55f)).clickable(onClick = onDelete),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Rounded.Delete, "Excluir", tint = Color.White, modifier = Modifier.size(19.dp))
-        }
-        if (item.isVideo) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             Box(
-                Modifier.align(Alignment.BottomStart).padding(5.dp).size(26.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f)),
+                Modifier.align(Alignment.TopStart).padding(5.dp).size(38.dp).clip(CircleShape)
+                    .background(Color.Black.copy(alpha = .55f)).clickable(onClick = onToggleFavorite),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Icon(
+                    if (item.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    if (item.favorite) "Remover dos favoritos" else "Favoritar",
+                    tint = if (item.favorite) CameraColors.Amber else Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(5.dp).size(38.dp).clip(CircleShape)
+                    .background(Color.Black.copy(alpha = .55f)).clickable(onClick = onDelete),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Delete, "Excluir", tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+            if (item.isVideo) {
+                Box(
+                    Modifier.align(Alignment.BottomStart).padding(5.dp).size(26.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+            }
+            val badge = buildList {
+                item.presetLabel?.let { add(it) }
+                item.score?.let { add("$it") }
+            }.joinToString(" · ")
+            if (badge.isNotBlank()) {
+                Text(
+                    badge,
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
+                        .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = .58f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                )
             }
         }
-        val badge = buildList {
-            item.presetLabel?.let { add(it) }
-            item.score?.let { add("$it") }
-        }.joinToString(" · ")
-        if (badge.isNotBlank()) {
-            Text(
-                badge,
-                color = Color.White,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
-                    .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = .58f))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
-            )
-        }
+        Text(
+            text = item.resolution.ifBlank { "Resolução indisponível" },
+            color = CameraColors.TextSecondary,
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)
+        )
     }
 }

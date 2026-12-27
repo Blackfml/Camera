@@ -2,6 +2,7 @@ package br.com.camera.app.processing
 
 import br.com.camera.app.camera.SmartCoach
 import br.com.camera.app.data.normalizeVideoFps
+import br.com.camera.app.model.CaptureAspectRatio
 import br.com.camera.app.model.LiveAnalysis
 import br.com.camera.app.model.SceneType
 import org.junit.Assert.assertEquals
@@ -59,5 +60,56 @@ class ExtraFeaturesTest {
         assertEquals(30 to 20, GeometryEditor.croppedSize(40, 20, 1.5f))
         assertEquals(20 to 20, GeometryEditor.croppedSize(40, 20, 1f))
         assertEquals(0.4f, GeometryEditor.clampKeystone(9f), 0.0001f)
+    }
+
+    @Test fun explicitLandscapeAndPortraitAspectCrops() {
+        // 16:9 must stay horizontal and 9:16 vertical regardless of source orientation.
+        assertEquals(3000 to 1688, ImageEnhancer.cropDimensionsFor(3000, 4000, CaptureAspectRatio.RATIO_16_9))
+        assertEquals(2250 to 4000, ImageEnhancer.cropDimensionsFor(3000, 4000, CaptureAspectRatio.RATIO_9_16))
+        assertEquals(1688 to 3000, ImageEnhancer.cropDimensionsFor(4000, 3000, CaptureAspectRatio.RATIO_9_16))
+        // 4:3 follows the natural orientation.
+        assertEquals(3000 to 4000, ImageEnhancer.cropDimensionsFor(3000, 4000, CaptureAspectRatio.RATIO_4_3))
+        assertEquals(4000 to 3000, ImageEnhancer.cropDimensionsFor(4000, 3000, CaptureAspectRatio.RATIO_4_3))
+        assertEquals(3000 to 3000, ImageEnhancer.cropDimensionsFor(3000, 4000, CaptureAspectRatio.RATIO_1_1))
+    }
+
+    @Test fun autoIntensityScalesRecipeAndKeepsFullStrength() {
+        val full = br.com.camera.app.model.EnhancementRecipe(
+            exposureEv = 0.4f, contrast = 0.2f, highlights = -0.3f, sharpness = 0.2f,
+            vignette = 0.2f, grain = 0.16f, dehaze = 0.2f, clarity = 0.1f,
+            hueSat = 0.2f, hueLum = -0.1f, noiseReduction = 0.4f, portraitFx = 8,
+            splitShadowSat = 0.2f, splitHighlightSat = -0.2f,
+            curveShadows = 0.1f, curveMids = 0.2f, curveHighlights = 0.1f
+        )
+        assertEquals(full, ImageEnhancer.scaleRecipe(full, 1f))
+        assertEquals(br.com.camera.app.model.EnhancementRecipe(), ImageEnhancer.scaleRecipe(full, 0f))
+        val half = ImageEnhancer.scaleRecipe(full, 0.5f)
+        assertEquals(0.2f, half.exposureEv, 0.0001f)
+        assertEquals(-0.15f, half.highlights, 0.0001f)
+        assertEquals(4, half.portraitFx)
+        assertEquals(0.2f, half.noiseReduction, 0.0001f)
+    }
+
+    @Test fun adaptiveAutoVariationsPickContextualVersions() {
+        val sky = ImageEnhancer.buildAutoVariations(LiveAnalysis(clippedHighlightsPct = 12f))
+        assertEquals(5, sky.size)
+        assertEquals("Céu Salvo", sky[1].label)
+        val face = ImageEnhancer.buildAutoVariations(LiveAnalysis(faceCount = 1))
+        assertEquals("Pele Natural", face[2].label)
+        val warm = ImageEnhancer.buildAutoVariations(LiveAnalysis(warmthScore = 0.3f))
+        assertEquals("Cor Neutra", warm[2].label)
+        assertEquals("Tirar Amarelão", warm[3].label)
+        val food = ImageEnhancer.buildAutoVariations(LiveAnalysis(scene = SceneType.FOOD_HOT))
+        assertEquals("Comida Viva", food[3].label)
+        val night = ImageEnhancer.buildAutoVariations(LiveAnalysis(scene = SceneType.LOW_LIGHT))
+        assertEquals("IA Noite", night[4].label)
+    }
+
+    @Test fun resolutionLabelFormatsRealMegapixelsAndRejectsInvalidSizes() {
+        assertEquals("12.5 MP • 4080×3060", MediaStoreHelper.resolutionLabel(4080, 3060))
+        assertEquals("3.0 MP • 2000×1500", MediaStoreHelper.resolutionLabel(2000, 1500))
+        assertEquals("48.0 MP • 8000×6000", MediaStoreHelper.resolutionLabel(8000, 6000))
+        assertEquals("-", MediaStoreHelper.resolutionLabel(0, 3060))
+        assertEquals("-", MediaStoreHelper.resolutionLabel(4080, 0))
     }
 }

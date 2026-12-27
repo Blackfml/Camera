@@ -3,6 +3,7 @@ package br.com.camera.app.ui.screens
 import android.os.SystemClock
 import br.com.camera.app.ui.*
 
+import androidx.activity.compose.BackHandler
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -21,10 +22,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +37,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -64,9 +69,9 @@ import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Timelapse
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -81,10 +86,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -96,6 +103,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.viewinterop.AndroidView
 import br.com.camera.app.model.CameraMode
+import br.com.camera.app.model.CoachingTip
 import br.com.camera.app.model.FlashOption
 import br.com.camera.app.model.GridOverlayType
 import br.com.camera.app.model.PhotoPreset
@@ -104,17 +112,17 @@ import br.com.camera.app.model.VideoStabilizationMode
 import br.com.camera.app.ui.CameraUiState
 import br.com.camera.app.ui.CameraViewModel
 import br.com.camera.app.ui.components.ZebraPeakingOverlay
-import br.com.camera.app.ui.components.AgslPreviewOverlay
+import br.com.camera.app.ui.components.applyPreviewRenderEffect
 import br.com.camera.app.processing.SunLightPredictor
 import br.com.camera.app.ui.components.CoachHud
 import br.com.camera.app.ui.components.CompositionGridOverlay
 import br.com.camera.app.ui.components.FocusEvSlider
+import br.com.camera.app.ui.components.FaceTrackingOverlay
 import br.com.camera.app.ui.components.FocusReticle
 import br.com.camera.app.ui.components.FrontFlashRing
 import br.com.camera.app.ui.components.HorizonLevelOverlay
-import br.com.camera.app.ui.components.LivePresetTint
-import br.com.camera.app.ui.components.LiveRecipeTint
 import br.com.camera.app.ui.components.MiniHistogram
+import br.com.camera.app.ui.components.FipStyleBar
 import br.com.camera.app.ui.components.PresetCarouselBar
 import br.com.camera.app.ui.components.ProControlsBar
 import br.com.camera.app.ui.theme.CameraColors
@@ -130,10 +138,16 @@ fun CameraScreen(
     state: CameraUiState,
     viewModel: CameraViewModel
 ) {
-    val liveAnalysis by viewModel.liveAnalysis.collectAsState()
+    BackHandler(enabled = state.cleanMode) { viewModel.toggleCleanMode() }
+    val activePreviewOrientation = state.deviceOrientationDegrees
+    val targetIconRotation = previewViewRotationForDegrees(activePreviewOrientation)
+    val uiIconRotation by animateFloatAsState(
+        targetValue = targetIconRotation,
+        animationSpec = tween(240),
+        label = "uiIconRotation"
+    )
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
-    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var sunPrediction by remember { mutableStateOf(SunLightPredictor.predictForDevice(context)) }
 
     LaunchedEffect(Unit) {
@@ -151,6 +165,14 @@ fun CameraScreen(
 
     val isVideoMode = state.mode == CameraMode.VIDEO
     val videoAccent = CameraColors.Danger
+    val topStatusPillVisible = state.isRecording ||
+        (state.settings.coachingEnabled && !state.coachHudDismissed)
+    val enhancePreview = state.settings.smartPostProcess && !isVideoMode
+    val previewRecipe = when {
+        state.mode == CameraMode.FIP -> state.settings.fipStyle.previewRecipe()
+        state.selectedPreset == PhotoPreset.AUTO_AI -> state.autoAiPreviewRecipe
+        else -> state.selectedPreset.baseRecipe
+    }
 
     LaunchedEffect(focusPoint, state.manual.focusLocked) {
         if (focusPoint != null && !state.manual.focusLocked) {
@@ -179,7 +201,8 @@ fun CameraScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(state.mode, state.minZoom, state.maxZoom) {
+                .clipToBounds()
+                .pointerInput(state.mode, state.minZoom, state.maxZoom, activePreviewOrientation) {
                     val swipeThreshold = 64.dp.toPx()
                     val tapSlop = viewConfiguration.touchSlop
                     val doubleTapSlop = 80.dp.toPx()
@@ -221,12 +244,22 @@ fun CameraScreen(
                             val moved = abs(totalDx) > tapSlop || abs(totalDy) > tapSlop
                             if (!moved) {
                                 val now = SystemClock.uptimeMillis()
+                                val live = viewModel.state.value
+                                val panelsOpen = live.showPresetStrip || live.showProSliders
                                 val isDouble = now - lastTapAt <= 300L &&
                                     (down.position - lastTapPos).getDistance() < doubleTapSlop
-                                if (duration >= 550L) {
+                                if (panelsOpen) {
+                                    viewModel.collapseControlPanels()
+                                    lastTapAt = 0L
+                                    lastTapPos = down.position
+                                } else if (duration >= 550L) {
                                     focusPoint = down.position.x to down.position.y
                                     focusVisible = true
-                                    viewModel.tapToFocus(down.position.x, down.position.y, lock = true)
+                                    viewModel.tapToFocus(
+                                        down.position.x,
+                                        down.position.y,
+                                        lock = true
+                                    )
                                     lastTapAt = 0L
                                 } else if (isDouble) {
                                     viewModel.switchLens()
@@ -234,7 +267,11 @@ fun CameraScreen(
                                 } else {
                                     focusPoint = down.position.x to down.position.y
                                     focusVisible = true
-                                    viewModel.tapToFocus(down.position.x, down.position.y, lock = false)
+                                    viewModel.tapToFocus(
+                                        down.position.x,
+                                        down.position.y,
+                                        lock = false
+                                    )
                                     lastTapAt = now
                                     lastTapPos = down.position
                                 }
@@ -248,71 +285,74 @@ fun CameraScreen(
                     }
                 }
         ) {
-            val frontSoftwareWide = state.lensFacing == androidx.camera.core.CameraSelector.LENS_FACING_FRONT &&
-                state.currentZoom < 0.88f
             AndroidView(
                 factory = { ctx ->
                     PreviewView(ctx).apply {
-                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        implementationMode = PreviewView.ImplementationMode.PERFORMANCE
                         scaleType = PreviewView.ScaleType.FILL_CENTER
-                        previewViewRef = this
                         viewModel.initAndBind(lifecycleOwner, this)
                     }
                 },
                 update = { pv ->
-                    // Front 0.6x "wide selfie": show the full 4:3 sensor width (letterboxed)
-                    pv.scaleType = if (frontSoftwareWide) {
-                        PreviewView.ScaleType.FIT_CENTER
-                    } else {
-                        PreviewView.ScaleType.FILL_CENTER
+                    if (pv.scaleType != PreviewView.ScaleType.FILL_CENTER) {
+                        pv.scaleType = PreviewView.ScaleType.FILL_CENTER
                     }
+                    // Real GPU preview: AGSL on Android 13+ and ColorMatrix RenderEffect on 12/12L.
+                    applyPreviewRenderEffect(
+                        view = pv,
+                        recipe = previewRecipe,
+                        enhanceEnabled = enhancePreview,
+                        preferAgsl = state.settings.agslPreview
+                    )
                 },
                 modifier = Modifier.fillMaxSize()
             )
 
             // Composition Guides (Thirds / Golden / Symmetry / Portrait / Flat-lay)
-            CompositionGridOverlay(gridType = state.settings.gridOverlay)
-
-            if (!isVideoMode) {
-                val sun = sunPrediction
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(top = 64.dp, end = 12.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (sun.isGoldenNow) CameraColors.AmberSoft else CameraColors.GlassPill)
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                ) {
-                    Text(sun.label, color = if (sun.isGoldenNow) CameraColors.Amber else CameraColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                }
+            if (!state.cleanMode) {
+                CompositionGridOverlay(gridType = state.settings.gridOverlay)
             }
 
-            AgslPreviewOverlay(recipe = state.autoAiPreviewRecipe, enabled = state.settings.agslPreview && !isVideoMode)
-            ZebraPeakingOverlay(
-                analysis = liveAnalysis,
-                showZebra = state.settings.showZebraStripes,
-                showPeaking = state.settings.showFocusPeaking
-            )
+            if (!state.cleanMode && state.settings.faceTrackingEnabled && !isVideoMode && state.faces.isNotEmpty()) {
+                FaceTrackingOverlay(faces = state.faces)
+            }
 
-            // Live color profile preview (preset or Auto IA recipe computed from the scene)
-            if (state.settings.smartPostProcess && !isVideoMode) {
-                if (state.selectedPreset == PhotoPreset.AUTO_AI) {
-                    LiveRecipeTint(recipe = state.autoAiPreviewRecipe)
-                } else {
-                    LivePresetTint(preset = state.selectedPreset)
-                }
+            if (!state.cleanMode) {
+                ZebraPeakingHost(
+                    viewModel = viewModel,
+                    showZebra = state.settings.showZebraStripes,
+                    showPeaking = state.settings.showFocusPeaking
+                )
             }
 
             // Front camera ring light (soft AMOLED screen flash for night selfies)
             val frontFlashOn = state.lensFacing == androidx.camera.core.CameraSelector.LENS_FACING_FRONT &&
                 (state.flash == FlashOption.ON || state.flash == FlashOption.AUTO)
-            if (frontFlashOn) {
+            if (frontFlashOn && !state.cleanMode) {
                 FrontFlashRing(brightness = if (animatedFlash > 0.01f) 1f else 0.55f)
             }
 
+            if (!state.cleanMode && !isVideoMode) {
+                val sun = sunPrediction
+                val showSunChip = !topStatusPillVisible || sun.isGoldenNow ||
+                    (sun.goldenMinutes ?: 999) < 90
+                if (showSunChip) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(top = if (topStatusPillVisible) 116.dp else 64.dp, end = 12.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (sun.isGoldenNow) CameraColors.AmberSoft else CameraColors.GlassPill)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) {
+                        Text(sun.label, color = if (sun.isGoldenNow) CameraColors.Amber else CameraColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
             // Electronic Horizon Level
-            if (state.settings.showLevel) {
+            if (state.settings.showLevel && !state.cleanMode) {
                 HorizonLevelOverlay(
                     level = state.level,
                     isFlatLayMode = state.settings.gridOverlay == GridOverlayType.FLAT_LAY
@@ -321,14 +361,15 @@ fun CameraScreen(
 
             // Focus Reticle + vertical EV slider (tap to focus, then drag up/down to adjust exposure)
             val fp = focusPoint
-            if (fp != null && (focusVisible || state.manual.focusLocked)) {
+            if (!state.cleanMode && fp != null && (focusVisible || state.manual.focusLocked)) {
                 val evVal = state.manual.evIndex * state.manual.evStep
                 val evLabel = if (evVal != 0f) String.format("%+.1f EV", evVal) else null
                 FocusReticle(
                     x = fp.first,
                     y = fp.second,
                     locked = state.manual.focusLocked,
-                    evText = evLabel
+                    evText = evLabel,
+                    onEvReset = viewModel::resetAutoExposure
                 )
                 FocusEvSlider(
                     x = fp.first,
@@ -342,6 +383,7 @@ fun CameraScreen(
             }
         }
 
+        if (!state.cleanMode) {
         // === UI CHROME OVERLAY (sits on top of the preview) ===
         Column(
             modifier = Modifier
@@ -359,8 +401,8 @@ fun CameraScreen(
             ) {
                 // Mini Live Histogram (optional)
                 if (state.settings.showHistogram) {
-                    MiniHistogram(
-                        bins = liveAnalysis.histogram,
+                    LiveHistogramHost(
+                        viewModel = viewModel,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(10.dp)
@@ -384,8 +426,8 @@ fun CameraScreen(
                     )
                 } else if (state.settings.coachingEnabled && !state.coachHudDismissed) {
                     // Smart Coaching Pill & Expandable Mentor Card
-                    CoachHud(
-                        scene = liveAnalysis.scene,
+                    CoachHudHost(
+                        viewModel = viewModel,
                         tip = state.currentTip,
                         expanded = state.showCoachExpanded,
                         onToggleExpand = viewModel::toggleCoachExpanded,
@@ -407,7 +449,7 @@ fun CameraScreen(
                         onSelectZoom = viewModel::setZoom,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp)
+                            .padding(bottom = 66.dp)
                     )
                 }
                 if (isVideoMode && state.isRecording && !state.usingUltraWide) {
@@ -462,8 +504,11 @@ fun CameraScreen(
                         fontWeight = FontWeight.SemiBold,
                         style = TextStyle(fontFeatureSettings = "tnum"),
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(10.dp)
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = if (state.isRecording) 66.dp else 12.dp)
+                            .pointerInput(Unit) {
+                                detectTapGestures(onDoubleTap = { viewModel.resetAutoExposure() })
+                            }
                             .clip(RoundedCornerShape(8.dp))
                             .background(CameraColors.GlassPill)
                             .padding(horizontal = 7.dp, vertical = 3.dp)
@@ -471,7 +516,6 @@ fun CameraScreen(
                 } else {
                     val autoRecipe = state.autoAiPreviewRecipe
                     val autoHints = buildList {
-                        if (liveAnalysis.scene != SceneType.BALANCED) add(liveAnalysis.scene.label)
                         if (autoRecipe.dehaze > 0.08f) add("−Névoa")
                         if (autoRecipe.exposureEv > 0.05f) add("+Luz") else if (autoRecipe.exposureEv < -0.05f) add("−Luz")
                         if (autoRecipe.vibrance > 0.16f) add("+Cor")
@@ -501,9 +545,11 @@ fun CameraScreen(
                                         modifier = Modifier.size(10.dp)
                                     )
                                     Spacer(Modifier.width(3.dp))
+                                    val sceneHint = rememberAutoSceneHint(viewModel)
+                                    val hints = if (sceneHint.isNotEmpty()) listOf(sceneHint) + autoHints else autoHints
                                     Text(
-                                        text = if (autoHints.isEmpty()) "Auto IA"
-                                        else "Auto IA · ${autoHints.take(2).joinToString(" · ")}",
+                                        text = if (hints.isEmpty()) "Auto IA"
+                                        else "Auto IA · ${hints.take(2).joinToString(" · ")}",
                                         color = CameraColors.Amber,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold
@@ -520,6 +566,9 @@ fun CameraScreen(
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
+                                        .pointerInput(Unit) {
+                                            detectTapGestures(onDoubleTap = { viewModel.resetAutoExposure() })
+                                        }
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(CameraColors.GlassPill)
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -528,7 +577,7 @@ fun CameraScreen(
                             if (state.selectedPreset != PhotoPreset.AUTO_AI) {
                                 if (state.manual.evIndex != 0) Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = state.selectedPreset.label,
+                                    text = if (state.mode == CameraMode.FIP) "FIP · ${state.settings.fipStyle.label}" else state.selectedPreset.label,
                                     color = CameraColors.TextPrimary,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -560,6 +609,8 @@ fun CameraScreen(
                     onIsoChange = viewModel::setManualIso,
                     onShutterChange = viewModel::setManualShutter,
                     onWbChange = viewModel::setWbMode,
+                    onFocusChange = viewModel::setManualFocus,
+                    onKelvinChange = viewModel::setKelvin,
                     onReset = viewModel::resetManualSettings
                 )
             }
@@ -571,14 +622,23 @@ fun CameraScreen(
                     .background(
                         Brush.verticalGradient(
                             0f to Color.Transparent,
-                            0.14f to Color.Black.copy(alpha = 0.78f),
-                            1f to Color.Black.copy(alpha = 0.95f)
+                            0.30f to Color.Black.copy(alpha = 0.30f),
+                            0.72f to Color.Black.copy(alpha = 0.70f),
+                            1f to Color.Black.copy(alpha = 0.90f)
                         )
                     )
                     .blockTouchesBehind()
                     .navigationBarsPadding()
-                    .padding(top = 6.dp, bottom = 10.dp)
+                    .padding(top = 8.dp, bottom = 12.dp)
             ) {
+                if (state.mode == CameraMode.FIP) {
+                    FipStyleBar(
+                        selectedStyle = state.settings.fipStyle,
+                        onSelect = viewModel::setFipStyle
+                    )
+                    Spacer(Modifier.height(2.dp))
+                }
+
                 // Portrait mode: adjustable background blur (FX 0..16)
                 if (state.mode == CameraMode.PORTRAIT && !isVideoMode) {
                     PortraitFxRow(
@@ -589,11 +649,15 @@ fun CameraScreen(
                 }
 
                 // Mode Switcher Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val compactModes = maxWidth < 390.dp
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                     CameraMode.entries.forEach { mode ->
                         val selected = state.mode == mode
                         Column(
@@ -602,7 +666,7 @@ fun CameraScreen(
                                 .heightIn(min = 44.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { viewModel.setMode(mode) }
-                                .padding(horizontal = 9.dp, vertical = 7.dp)
+                                .padding(horizontal = if (compactModes) 6.dp else 9.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = mode.label,
@@ -620,109 +684,118 @@ fun CameraScreen(
                             )
                         }
                     }
+                    }
                 }
 
                 Spacer(Modifier.height(6.dp))
 
-                // Secondary utility bar (Presets, Pro sliders, Tips Library — or Video quality)
+                // Secondary utility bar: horizontal scroll on every mode, compact pills.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (isVideoMode) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        MiniToolButton(
+                            iconRotation = uiIconRotation,
+                            icon = Icons.Rounded.Videocam,
+                            label = state.videoQuality.shortLabel,
+                            active = false,
+                            onClick = viewModel::cycleVideoQuality
+                        )
+                        MiniToolButton(
+                            iconRotation = uiIconRotation,
+                            icon = Icons.Rounded.Speed,
+                            label = "${state.videoFps} fps",
+                            active = state.videoFps >= 60,
+                            onClick = viewModel::cycleVideoFps
+                        )
+                        MiniToolButton(
+                            iconRotation = uiIconRotation,
+                            icon = Icons.Rounded.Timelapse,
+                            label = if (state.timelapseInterval == br.com.camera.app.model.TimelapseInterval.OFF) "Timelapse" else "TL ${state.timelapseInterval.label}",
+                            active = state.timelapseInterval != br.com.camera.app.model.TimelapseInterval.OFF,
+                            onClick = viewModel::cycleTimelapseInterval
+                        )
+                        MiniToolButton(
+                            iconRotation = uiIconRotation,
+                            icon = Icons.Rounded.CenterFocusStrong,
+                            label = state.videoStabilization.label,
+                            active = state.videoStabilization != VideoStabilizationMode.OFF,
+                            onClick = viewModel::cycleVideoStabilization
+                        )
+                        MiniToolButton(
+                            iconRotation = uiIconRotation,
+                            icon = if (state.isVideoMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            label = if (state.isVideoMuted) "Mudo" else "Áudio",
+                            active = !state.isVideoMuted,
+                            onClick = viewModel::toggleVideoMute
+                        )
+                        if (state.flash == FlashOption.ON) {
                             MiniToolButton(
-                                icon = Icons.Rounded.Videocam,
-                                label = state.videoQuality.shortLabel,
-                                active = false,
-                                onClick = viewModel::cycleVideoQuality
-                            )
-                            MiniToolButton(
-                                icon = Icons.Rounded.Speed,
-                                label = "${state.videoFps} fps",
-                                active = state.videoFps >= 60,
-                                onClick = viewModel::cycleVideoFps
-                            )
-                            MiniToolButton(
-                                icon = Icons.Rounded.Timelapse,
-                                label = if (state.timelapseInterval == br.com.camera.app.model.TimelapseInterval.OFF) "Timelapse" else "TL ${state.timelapseInterval.label}",
-                                active = state.timelapseInterval != br.com.camera.app.model.TimelapseInterval.OFF,
-                                onClick = viewModel::cycleTimelapseInterval
-                            )
-                            MiniToolButton(
-                                icon = Icons.Rounded.CenterFocusStrong,
-                                label = state.videoStabilization.label,
-                                active = state.videoStabilization != VideoStabilizationMode.OFF,
-                                onClick = viewModel::cycleVideoStabilization
-                            )
-                            MiniToolButton(
-                                icon = if (state.isVideoMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                label = if (state.isVideoMuted) "Mudo" else "Áudio",
-                                active = !state.isVideoMuted,
-                                onClick = viewModel::toggleVideoMute
-                            )
-                            if (state.flash == FlashOption.ON) {
-                                MiniToolButton(
-                                    icon = Icons.Rounded.FlashOn,
-                                    label = "Tocha ${when (state.torchStrengthLevel) { 1 -> "Baixa"; 2 -> "Média"; else -> "Alta" }}",
-                                    active = true,
-                                    onClick = viewModel::cycleTorchStrength
-                                )
-                            }
-                            MiniToolButton(
-                                icon = if (state.aeAfLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                                label = "AE/AF",
-                                active = state.aeAfLocked,
-                                onClick = viewModel::toggleAeAfLock
-                            )
-                            MiniToolButton(
-                                icon = Icons.Rounded.Lightbulb,
-                                label = "Dicas",
-                                active = false,
-                                onClick = viewModel::openTipsLibrary
+                            iconRotation = uiIconRotation,
+                                icon = Icons.Rounded.FlashOn,
+                                label = "Tocha ${when (state.torchStrengthLevel) { 1 -> "Baixa"; 2 -> "Média"; else -> "Alta" }}",
+                                active = true,
+                                onClick = viewModel::cycleTorchStrength
                             )
                         }
-                    } else {
                         MiniToolButton(
-                            icon = Icons.Rounded.AutoAwesome,
-                            label = state.selectedPreset.label,
-                            active = state.showPresetStrip,
-                            onClick = viewModel::togglePresetStrip
+                            iconRotation = uiIconRotation,
+                            icon = if (state.aeAfLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                            label = "AE/AF",
+                            active = state.aeAfLocked,
+                            onClick = viewModel::toggleAeAfLock
                         )
                         MiniToolButton(
-                            icon = Icons.Rounded.Tune,
-                            label = "Ajustes",
-                            active = state.showProSliders,
-                            onClick = viewModel::toggleProSliders
-                        )
-                        MiniToolButton(
-                            icon = Icons.Rounded.PhotoLibrary,
-                            label = "Galeria",
-                            active = false,
-                            onClick = viewModel::openGallery
-                        )
-                        MiniToolButton(
-                            icon = Icons.Rounded.Nightlight,
-                            label = if (state.longExposureMode == br.com.camera.app.model.LongExposureMode.OFF) "Longa exp." else state.longExposureMode.label,
-                            active = state.longExposureMode != br.com.camera.app.model.LongExposureMode.OFF,
-                            onClick = viewModel::cycleLongExposure
-                        )
-                        MiniToolButton(
+                            iconRotation = uiIconRotation,
                             icon = Icons.Rounded.Lightbulb,
-                            label = "Dicas Pro",
+                            label = "Dicas",
+                            active = false,
+                            onClick = viewModel::openTipsLibrary
+                        )
+                    } else {
+                        if (state.mode != CameraMode.FIP) {
+                            MiniToolButton(
+                                iconRotation = uiIconRotation,
+                                icon = Icons.Rounded.AutoAwesome,
+                                label = state.selectedPreset.label,
+                                active = state.showPresetStrip,
+                                onClick = viewModel::togglePresetStrip
+                            )
+                            MiniToolButton(
+                                iconRotation = uiIconRotation,
+                                icon = Icons.Rounded.Tune,
+                                label = "Ajustes",
+                                active = state.showProSliders,
+                                onClick = viewModel::toggleProSliders
+                            )
+                            MiniToolButton(
+                                iconRotation = uiIconRotation,
+                                icon = Icons.Rounded.Nightlight,
+                                label = if (state.longExposureMode == br.com.camera.app.model.LongExposureMode.OFF) "Longa exp." else state.longExposureMode.label,
+                                active = state.longExposureMode != br.com.camera.app.model.LongExposureMode.OFF,
+                                onClick = viewModel::cycleLongExposure
+                            )
+                        }
+                        MiniToolButton(
+                            iconRotation = uiIconRotation,
+                            icon = Icons.Rounded.Lightbulb,
+                            label = if (state.mode == CameraMode.FIP) "Dicas FIP" else "Dicas Pro",
                             active = false,
                             onClick = viewModel::openTipsLibrary
                         )
                     }
+                    MiniToolButton(
+                            iconRotation = uiIconRotation,
+                        icon = Icons.Rounded.VisibilityOff,
+                        label = "Limpo",
+                        active = false,
+                        onClick = viewModel::toggleCleanMode
+                    )
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -876,7 +949,7 @@ fun CameraScreen(
                                 imageVector = Icons.Rounded.Cameraswitch,
                                 contentDescription = "Virar câmera",
                                 tint = CameraColors.TextPrimary,
-                                modifier = Modifier.size(25.dp)
+                                modifier = Modifier.size(25.dp).graphicsLayer { rotationZ = uiIconRotation }
                             )
                         }
                     }
@@ -884,25 +957,25 @@ fun CameraScreen(
             }
         }
 
-        // === TOP QUICK BAR (overlaid on preview with gradient scrim) ===
+        // === TOP QUICK BAR: compact translucent pills over a soft scrim ===
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = 0.66f),
-                        0.72f to Color.Black.copy(alpha = 0.26f),
+                        0f to Color.Black.copy(alpha = 0.52f),
+                        0.72f to Color.Black.copy(alpha = 0.18f),
                         1f to Color.Transparent
                     )
                 )
                 .statusBarsPadding()
                 .blockTouchesBehind()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = viewModel::cycleFlash) {
+            TopPillButton(onClick = viewModel::cycleFlash) {
                 val icon = when (state.flash) {
                     FlashOption.OFF -> Icons.Rounded.FlashOff
                     FlashOption.AUTO -> Icons.Rounded.FlashAuto
@@ -911,25 +984,34 @@ fun CameraScreen(
                 Icon(
                     imageVector = icon,
                     contentDescription = "Flash",
-                    tint = if (state.flash == FlashOption.OFF) CameraColors.TextSecondary else CameraColors.Amber
+                    tint = if (state.flash == FlashOption.OFF) CameraColors.TextSecondary else CameraColors.Amber,
+                    modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = uiIconRotation }
                 )
             }
 
-            IconButton(onClick = viewModel::cycleTimer) {
+            TopPillButton(
+                onClick = viewModel::cycleTimer,
+                modifier = if (state.timer.seconds > 0) {
+                    Modifier.height(38.dp).width(62.dp)
+                } else {
+                    Modifier.size(38.dp)
+                }
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Rounded.Timer,
                         contentDescription = "Timer",
                         tint = if (state.timer.seconds > 0) CameraColors.Amber else CameraColors.TextSecondary,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(19.dp).graphicsLayer { rotationZ = uiIconRotation }
                     )
                     if (state.timer.seconds > 0) {
                         Spacer(Modifier.width(2.dp))
                         Text(
                             text = state.timer.label,
                             color = CameraColors.Amber,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                 }
@@ -938,11 +1020,13 @@ fun CameraScreen(
             // App brand pill (minimal, refined!)
             Box(
                 modifier = Modifier
+                    .height(38.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(CameraColors.SurfaceDark)
+                    .background(CameraColors.GlassPill)
                     .border(0.6.dp, CameraColors.GlassBorder, RoundedCornerShape(50))
                     .clickable { viewModel.setSettingsSheetVisible(true) }
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -957,25 +1041,60 @@ fun CameraScreen(
                         color = CameraColors.TextPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.6.sp
+                        letterSpacing = 0.5.sp,
+                        maxLines = 1
                     )
                 }
             }
 
-            IconButton(onClick = viewModel::cycleGridOverlay) {
+            TopPillButton(onClick = viewModel::cycleGridOverlay) {
                 Icon(
                     imageVector = Icons.Rounded.GridOn,
                     contentDescription = "Grade",
-                    tint = if (state.settings.gridOverlay != GridOverlayType.NONE) CameraColors.Amber else CameraColors.TextSecondary
+                    tint = if (state.settings.gridOverlay != GridOverlayType.NONE) CameraColors.Amber else CameraColors.TextPrimary,
+                    modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = uiIconRotation }
                 )
             }
 
-            IconButton(onClick = { viewModel.setSettingsSheetVisible(true) }) {
+            TopPillButton(onClick = { viewModel.setSettingsSheetVisible(true) }) {
                 Icon(
                     imageVector = Icons.Rounded.Settings,
                     contentDescription = "Configurações",
-                    tint = CameraColors.TextSecondary
+                    tint = CameraColors.TextPrimary,
+                    modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = uiIconRotation }
                 )
+            }
+        }
+
+        }
+
+        if (state.cleanMode) {
+            var cleanHintVisible by remember { mutableStateOf(true) }
+            LaunchedEffect(Unit) {
+                delay(2200L)
+                cleanHintVisible = false
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { viewModel.toggleCleanMode() })
+                    },
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                if (cleanHintVisible) {
+                    Text(
+                        text = "Modo limpo · toque para sair",
+                        color = Color.White.copy(alpha = 0.86f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(bottom = 26.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(CameraColors.GlassPill)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
 
@@ -1007,7 +1126,7 @@ fun CameraScreen(
 
         // Background optimization pill (does not block shooting another photo)
         AnimatedVisibility(
-            visible = state.isProcessing,
+            visible = state.isProcessing && !state.cleanMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1015,6 +1134,7 @@ fun CameraScreen(
                 .padding(top = 86.dp, end = 8.dp)
         ) {
             val pending = state.pendingCaptures
+            val fipPending = state.pendingFipCaptures
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1029,13 +1149,36 @@ fun CameraScreen(
                 )
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    text = if (pending > 1) "Otimizando $pending fotos…" else "Otimizando foto…",
+                    text = when {
+                        fipPending > 0 && pending > 1 -> "Processando FIP · $pending fotos…"
+                        fipPending > 0 -> "Processando FIP…"
+                        pending > 1 -> "Otimizando $pending fotos…"
+                        else -> "Otimizando foto…"
+                    },
                     color = CameraColors.TextPrimary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun TopPillButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier.size(38.dp),
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(CameraColors.GlassPill)
+            .border(0.6.dp, CameraColors.GlassBorder, RoundedCornerShape(50))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        content()
     }
 }
 
@@ -1234,28 +1377,19 @@ private fun ZoomPillsRow(
             .clip(RoundedCornerShape(50))
             .background(CameraColors.GlassPill)
             .border(0.6.dp, CameraColors.GlassBorder, RoundedCornerShape(50))
-            .padding(horizontal = 6.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(horizontal = 5.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = String.format(Locale.US, "%.1f×", currentZoom),
-            color = CameraColors.Amber,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            style = TextStyle(fontFeatureSettings = "tnum"),
-            modifier = Modifier.padding(horizontal = 6.dp)
-        )
         stops.forEach { stop ->
-            val selected = if (stop == 0.6f) currentZoom < 0.85f
-                else kotlin.math.abs(currentZoom - stop) < 0.15f
-            val label = when {
-                stop < 1f -> "0.6"
-                else -> stop.toInt().toString()
+            val selected = when {
+                stop < 1f -> currentZoom < 0.88f
+                else -> abs(currentZoom - stop) < maxOf(0.16f, stop * 0.13f)
             }
+            val label = if (stop % 1f == 0f) "${stop.toInt()}×" else String.format(Locale.US, "%.1f×", stop)
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(if (selected) CameraColors.Amber else Color.Transparent)
                     .clickable { onSelectZoom(stop) },
@@ -1266,7 +1400,9 @@ private fun ZoomPillsRow(
                     color = if (selected) Color(0xFF140D00) else Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    style = TextStyle(fontFeatureSettings = "tnum")
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -1278,6 +1414,7 @@ private fun MiniToolButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean,
+    iconRotation: Float = 0f,
     onClick: () -> Unit
 ) {
     Row(
@@ -1292,20 +1429,76 @@ private fun MiniToolButton(
                 RoundedCornerShape(50)
             )
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = if (active) CameraColors.Amber else CameraColors.TextSecondary,
-            modifier = Modifier.size(15.dp)
+            modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = iconRotation }
         )
         Spacer(Modifier.width(5.dp))
         Text(
             text = label,
             color = if (active) CameraColors.Amber else CameraColors.TextPrimary,
             fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
         )
     }
+}
+
+@Composable
+private fun ZebraPeakingHost(
+    viewModel: CameraViewModel,
+    showZebra: Boolean,
+    showPeaking: Boolean
+) {
+    if (!showZebra && !showPeaking) return
+    val analysis by viewModel.liveAnalysis.collectAsState()
+    ZebraPeakingOverlay(
+        analysis = analysis,
+        showZebra = showZebra,
+        showPeaking = showPeaking
+    )
+}
+
+@Composable
+private fun LiveHistogramHost(
+    viewModel: CameraViewModel,
+    modifier: Modifier = Modifier
+) {
+    val analysis by viewModel.liveAnalysis.collectAsState()
+    MiniHistogram(bins = analysis.histogram, modifier = modifier)
+}
+
+@Composable
+private fun CoachHudHost(
+    viewModel: CameraViewModel,
+    tip: CoachingTip,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onDismiss: () -> Unit,
+    onApplyAction: (CoachingTip) -> Unit,
+    onOpenFullGuide: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val analysis by viewModel.liveAnalysis.collectAsState()
+    CoachHud(
+        scene = analysis.scene,
+        tip = tip,
+        expanded = expanded,
+        onToggleExpand = onToggleExpand,
+        onDismiss = onDismiss,
+        onApplyAction = onApplyAction,
+        onOpenFullGuide = onOpenFullGuide,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun rememberAutoSceneHint(viewModel: CameraViewModel): String {
+    val analysis by viewModel.liveAnalysis.collectAsState()
+    return if (analysis.scene != SceneType.BALANCED) analysis.scene.label else ""
 }

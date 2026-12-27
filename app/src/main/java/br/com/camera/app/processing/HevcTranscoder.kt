@@ -20,21 +20,45 @@ import java.util.Locale
 object HevcTranscoder {
     fun transcodeToGallery(context: Context, inputUri: Uri, fallbackName: String): Uri? {
         val tmp = File(context.cacheDir, "hevc_${System.currentTimeMillis()}.mp4")
+        var insertedUri: Uri? = null
         return try {
-            if (!transcode(context, inputUri, tmp)) { tmp.delete(); return null }
+            if (!transcode(context, inputUri, tmp)) return null
+            val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, fallbackName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/camera")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/camera")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
             }
-            val outUri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            context.contentResolver.openOutputStream(outUri)?.use { out -> tmp.inputStream().use { it.copyTo(out) } } ?: run {
-                context.contentResolver.delete(outUri, null, null); return null
+            val outUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            insertedUri = outUri
+            val copied = runCatching {
+                resolver.openOutputStream(outUri)?.use { out ->
+                    tmp.inputStream().use { it.copyTo(out) }
+                } != null
+            }.getOrDefault(false)
+            if (!copied) {
+                runCatching { resolver.delete(outUri, null, null) }
+                insertedUri = null
+                return null
             }
-            tmp.delete()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                resolver.update(
+                    outUri,
+                    ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) },
+                    null,
+                    null
+                )
+            }
+            insertedUri = null
             outUri
         } catch (_: Throwable) {
-            tmp.delete(); null
+            insertedUri?.let { uri -> runCatching { context.contentResolver.delete(uri, null, null) } }
+            null
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -80,12 +104,19 @@ object HevcTranscoder {
         var muxVideoTrack = -1; var muxAudioTrack = -1; var muxerStarted = false
         val encInfo = MediaCodec.BufferInfo(); val decInfo = MediaCodec.BufferInfo()
         var inputDone = false; var decoderDone = false; var encoderEosSignaled = false; var encoderDone = false
-        var guard = 0
+        val startedAtMs = System.currentTimeMillis()
+        var lastProgressMs = startedAtMs
+        val stallTimeoutMs = 8_000L
+        val maxWallClockMs = 30 * 60_000L
+        var idle = false
         try {
-            while (!encoderDone && guard < 200_000) {
-                guard++
+            while (!encoderDone) {
+                val now = System.currentTimeMillis()
+                if (now - lastProgressMs > stallTimeoutMs || now - startedAtMs > maxWallClockMs) break
+                var progressed = false
+                val idleTimeoutUs = if (idle) 5_000L else 0L
                 if (!inputDone) {
-                    val inIdx = decoder.dequeueInputBuffer(0)
+                    val inIdx = decoder.dequeueInputBuffer(idleTimeoutUs)
                     if (inIdx >= 0) {
                         val buf = decoder.getInputBuffer(inIdx)
                         if (buf != null) {
@@ -97,6 +128,7 @@ object HevcTranscoder {
                                 decoder.queueInputBuffer(inIdx, 0, size, extractor.sampleTime.coerceAtLeast(0), 0)
                                 extractor.advance()
                             }
+                            progressed = true
                         }
                     }
                 }
@@ -105,10 +137,11 @@ object HevcTranscoder {
                     if (o >= 0) {
                         decoder.releaseOutputBuffer(o, true)
                         if (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) decoderDone = true
+                        progressed = true
                     } else if (o == MediaCodec.INFO_TRY_AGAIN_LATER) break
                 }
                 while (true) {
-                    val o = encoder.dequeueOutputBuffer(encInfo, 0)
+                    val o = encoder.dequeueOutputBuffer(encInfo, if (idle && !progressed) idleTimeoutUs else 0L)
                     when {
                         o == MediaCodec.INFO_TRY_AGAIN_LATER -> break
                         o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -117,6 +150,7 @@ object HevcTranscoder {
                                 if (audioFormat != null) runCatching { muxAudioTrack = muxer.addTrack(audioFormat) }
                                 muxer.start(); muxerStarted = true
                             }
+                            progressed = true
                         }
                         o >= 0 -> {
                             val buf = encoder.getOutputBuffer(o)
@@ -128,14 +162,17 @@ object HevcTranscoder {
                                 }
                             }
                             encoder.releaseOutputBuffer(o, false)
+                            progressed = true
                             if (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) { encoderDone = true; break }
                         }
                     }
                 }
                 if (decoderDone && !encoderEosSignaled) {
                     encoder.signalEndOfInputStream(); encoderEosSignaled = true
+                    progressed = true
                 }
-                if (!decoderDone || !encoderDone) Thread.sleep(1)
+                if (progressed) lastProgressMs = System.currentTimeMillis()
+                idle = !progressed
             }
             if (!encoderDone || !muxerStarted) return false
 

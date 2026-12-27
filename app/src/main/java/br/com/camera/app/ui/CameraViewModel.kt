@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.graphics.Color
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -49,6 +50,7 @@ import br.com.camera.app.model.CaptureAspectRatio
 import br.com.camera.app.model.CoachingTip
 import br.com.camera.app.model.DeviceDiagnostics
 import br.com.camera.app.model.EnhancementRecipe
+import br.com.camera.app.model.FipStyle
 import br.com.camera.app.model.FlashOption
 import br.com.camera.app.model.GridOverlayType
 import br.com.camera.app.model.LiveAnalysis
@@ -60,6 +62,7 @@ import br.com.camera.app.model.SceneType
 import br.com.camera.app.model.StudioVariation
 import br.com.camera.app.model.TimerOption
 import br.com.camera.app.model.TipSeverity
+import br.com.camera.app.model.TrackedFace
 import br.com.camera.app.model.VideoCodec
 import br.com.camera.app.model.VideoQuality
 import br.com.camera.app.model.VideoStabilizationMode
@@ -115,6 +118,7 @@ data class CameraUiState(
     val isCapturing: Boolean = false,
     val isProcessing: Boolean = false,
     val pendingCaptures: Int = 0,
+    val pendingFipCaptures: Int = 0,
     val captureFlashTrigger: Int = 0,
     val mode: CameraMode = CameraMode.AUTO_PRO,
     val lensFacing: Int = CameraSelector.LENS_FACING_BACK,
@@ -141,10 +145,14 @@ data class CameraUiState(
     val thermalWarning: String? = null,
     val isRecording: Boolean = false,
     val isRecordingPaused: Boolean = false,
+    val cleanMode: Boolean = false,
+    val fallbackStandardResolution: Boolean = false,
     val recordingDurationMs: Long = 0L,
     val countdownRemaining: Int = 0,
     val selectedPreset: PhotoPreset = PhotoPreset.AUTO_AI,
     val manual: ManualSettings = ManualSettings(),
+    val faces: List<TrackedFace> = emptyList(),
+    val manualEvOverride: Boolean = false,
     val showProSliders: Boolean = false,
     val showPresetStrip: Boolean = false,
     val showCoachExpanded: Boolean = false,
@@ -181,7 +189,13 @@ data class CameraUiState(
     val isStudioWorking: Boolean = false,
     val studioSavedFeedback: String? = null,
     val studioSceneLabel: String = "Cena",
+    val studioResolution: String = "-",
     val studioScore: Int = 0,
+    val studioBeforeScore: Int = 0,
+    val studioLiveScore: Int = 0,
+    val studioAutoBaseRecipe: EnhancementRecipe? = null,
+    val studioAutoIntensity: Float = 1f,
+    val studioWbPicking: Boolean = false,
     val studioFaceCount: Int = 0,
     val studioCanUndo: Boolean = false,
     val studioCanRedo: Boolean = false,
@@ -208,9 +222,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal val _state = MutableStateFlow(CameraUiState())
     val state: StateFlow<CameraUiState> = _state.asStateFlow()
 
-    internal val cameraController = CameraController(application) { analysis ->
-        handleLiveAnalysis(analysis)
-    }
+    internal val cameraController = CameraController(
+        context = application,
+        onAnalysis = { analysis -> handleLiveAnalysis(analysis) },
+        onFaces = { faces -> handleTrackedFaces(faces) }
+    )
 
     internal val levelSensor = LevelSensor(application) { levelState ->
         _state.update { current ->
@@ -228,6 +244,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal var activeLifecycleOwner: LifecycleOwner? = null
     internal var autoCaptureStableStartMs = 0L
     internal var autoCaptureTriggeredForGesture = false
+    private var smoothedAnalysis: LiveAnalysis? = null
+    private var smoothedFaces: Map<Int, RectF> = emptyMap()
+    private var lastFaceFocusMs = 0L
+    private var lastFaceFocusId = -1
+    private var lastFaceFocusX = 0f
+    private var lastFaceFocusY = 0f
     internal var activePreviewView: PreviewView? = null
     internal var studioRenderJob: Job? = null
     internal var countdownJob: Job? = null
@@ -262,6 +284,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal var timelapseJob: Job? = null
     internal var bindRetryJob: Job? = null
     internal var bindRetryCount: Int = 0
+    private var ultraHdrFallback = false
     internal val unsupported60Lenses = mutableSetOf<Int>()
     internal var timelapseActive = false
     @Volatile internal var timelapseFramesDir: File? = null
@@ -278,12 +301,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal val studioSaveMutex = Mutex()
     internal var shutterSoundPlayer: MediaActionSound? = null
     internal var lastPortraitWarnMs = 0L
+    internal val videoStatusUiGate = br.com.camera.app.processing.VideoStatusUiGate()
+    private var lastAppliedEvIndex: Int? = null
 
     init {
         // Sequential background processor: camera stays free for rapid-fire shots
         viewModelScope.launch(Dispatchers.IO) {
             for (job in captureQueue) {
-                processCapturedFile(job.file, job.snapshot, job.extraFiles, job.liveAnalysis)
+                try {
+                    processCapturedFile(job.file, job.snapshot, job.extraFiles, job.liveAnalysis)
+                } catch (t: Throwable) {
+                    runCatching {
+                        withContext(Dispatchers.Main) {
+                            showToast("Erro no processamento: ${t.localizedMessage ?: "tente novamente"}")
+                        }
+                    }
+                } finally {
+                    job.file.delete()
+                    job.extraFiles.forEach { it.delete() }
+                    finishPendingCapture(job.snapshot.mode == CameraMode.FIP)
+                }
             }
         }
         viewModelScope.launch {
@@ -318,13 +355,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val diag = runCatching { cameraController.initialize() }.getOrElse { DeviceDiagnostics() }
                 .copy(supportsHevc = cameraController.isHevcEncoderAvailable())
-            // Fallback: if Camera2's camera list hid the auxiliary lens, register the one
-            // already identified by DeviceInspector so the 0.6x pill can still appear.
             val diagWide = diag.availableLenses
                 .filter { !it.isFront && it.label == "Ultra-Wide" && it.focalLengthMm > 0f }
                 .minByOrNull { it.focalLengthMm }
             if (diagWide != null) cameraController.registerUltraWideLens(CameraSelector.LENS_FACING_BACK, diagWide.id)
-            _state.update { it.copy(diagnostics = diag) }
+            val diagFinal = diag.copy(wideDiagnostic = cameraController.describeUltraWideStatus())
+            _state.update { it.copy(diagnostics = diagFinal) }
             rebindCamera()
         }
     }
@@ -333,6 +369,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val owner = activeLifecycleOwner ?: return
         val pv = activePreviewView ?: return
         val st = _state.value
+        if (st.mode == CameraMode.VIDEO) {
+            smoothedAnalysis = null
+            smoothedFaces = emptyMap()
+            _liveAnalysis.value = LiveAnalysis()
+            if (st.faces.isNotEmpty()) _state.update { it.copy(faces = emptyList()) }
+        }
         val supportedVq = if (st.mode == CameraMode.VIDEO) {
             cameraController.getSupportedVideoQualities(st.lensFacing)
         } else {
@@ -380,7 +422,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             },
             preferHevc = effectiveCodec == VideoCodec.HEVC,
             useUltraWide = useWideLens,
-            rawDngEnabled = st.settings.rawDngEnabled && st.diagnostics.supportsRawDng && st.mode != CameraMode.VIDEO,
+            rawDngEnabled = st.settings.rawDngEnabled && st.diagnostics.supportsRawDng && st.mode != CameraMode.VIDEO && st.mode != CameraMode.FIP,
+            preferHighResolution = !st.fallbackStandardResolution,
+            useUltraHdr = st.mode == CameraMode.FIP && !st.settings.smartPostProcess && !ultraHdrFallback,
             onBound = { minZ, maxZ, evMin, evMax, evStep, isoRange, shutterRange ->
                 bindRetryCount = 0
                 _state.update { cur ->
@@ -408,24 +452,37 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             evMinIndex = evMin,
                             evMaxIndex = evMax,
                             evStep = evStep,
-                            evIndex = cur.manual.evIndex.coerceIn(evMin, evMax)
+                            evIndex = cur.manual.evIndex.coerceIn(evMin, evMax),
+                            manualFocusMax = cameraController.manualFocusMaxDiopters
                         )
                     )
                 }
+                cameraController.syncPreviewRotation()
                 cameraController.setZoomRatio(_state.value.currentZoom)
-                cameraController.applyManualSettings(_state.value.manual, _state.value.mode == CameraMode.MANUAL)
+                lastAppliedEvIndex = null
+                if (_state.value.mode != CameraMode.VIDEO) {
+                    cameraController.applyManualSettings(_state.value.manual, _state.value.mode == CameraMode.MANUAL)
+                }
+                cameraController.setAnalysisMaskFlags(
+                    _state.value.settings.showZebraStripes,
+                    _state.value.settings.showFocusPeaking
+                )
                 cameraController.setTorchStrength(_state.value.settings.torchStrengthLevel)
-                cameraController.setTargetRotation(when (_state.value.deviceOrientationDegrees) {
-                    90 -> android.view.Surface.ROTATION_270
-                    180 -> android.view.Surface.ROTATION_180
-                    270 -> android.view.Surface.ROTATION_90
-                    else -> android.view.Surface.ROTATION_0
-                })
+                cameraController.setTargetRotation(surfaceRotationForOrientationDegrees(_state.value.deviceOrientationDegrees))
             },
             onError = { err ->
-                if (useWideLens) {
+                if (st.mode == CameraMode.FIP && cameraController.lastBindUsedUltraHdr && !ultraHdrFallback) {
+                    ultraHdrFallback = true
+                    _state.update { it.copy(isCameraReady = false) }
+                    showToast("Ultra HDR indisponível; usando JPEG de alta qualidade")
+                    rebindCamera()
+                } else if (useWideLens) {
                     _state.update { it.copy(currentZoom = 1f, usingUltraWide = false) }
                     showToast("Ultra-wide indisponível; voltando para 1×")
+                    rebindCamera()
+                } else if (!st.fallbackStandardResolution && st.mode != CameraMode.VIDEO) {
+                    _state.update { it.copy(fallbackStandardResolution = true, isCameraReady = false) }
+                    showToast("Resolução máxima recusada pelo HAL; usando resolução padrão")
                     rebindCamera()
                 } else if (st.mode == CameraMode.VIDEO && effectiveFps >= 60) {
                     unsupported60Lenses.add(st.lensFacing)
@@ -456,14 +513,80 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    private fun handleLiveAnalysis(analysis: LiveAnalysis) {
+    private fun handleTrackedFaces(faces: List<TrackedFace>) {
+        val cur = _state.value
+        if (cur.mode == CameraMode.VIDEO) {
+            smoothedFaces = emptyMap()
+            if (cur.faces.isNotEmpty()) _state.update { it.copy(faces = emptyList()) }
+            return
+        }
+        if (!cur.settings.faceTrackingEnabled) {
+            smoothedFaces = emptyMap()
+            if (cur.faces.isNotEmpty()) _state.update { it.copy(faces = emptyList()) }
+            return
+        }
+        val activeIds = faces.map { it.id }.toSet()
+        val next = smoothedFaces.filterKeys { it in activeIds }.toMutableMap()
+        val alpha = 0.36f
+        val smoothed = faces.map { face ->
+            val old = next[face.id]
+            val b = face.bounds
+            val nb = if (old != null) RectF(
+                old.left + (b.left - old.left) * alpha,
+                old.top + (b.top - old.top) * alpha,
+                old.right + (b.right - old.right) * alpha,
+                old.bottom + (b.bottom - old.bottom) * alpha
+            ) else RectF(b)
+            next[face.id] = nb
+            face.copy(bounds = nb)
+        }.sortedByDescending { it.bounds.width() * it.bounds.height() * 1000f + it.score }
+        smoothedFaces = next
+        if (smoothed != cur.faces) _state.update { it.copy(faces = smoothed) }
+    }
+
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+    private fun smoothedSceneAnalysis(raw: LiveAnalysis): LiveAnalysis {
+        val prev = smoothedAnalysis
+        val out = if (prev == null) raw else raw.copy(
+            meanLuma = lerp(prev.meanLuma, raw.meanLuma, 0.24f),
+            stdLuma = lerp(prev.stdLuma, raw.stdLuma, 0.24f),
+            centerLuma = lerp(prev.centerLuma, raw.centerLuma, 0.28f),
+            borderLuma = lerp(prev.borderLuma, raw.borderLuma, 0.24f),
+            clippedHighlightsPct = lerp(prev.clippedHighlightsPct, raw.clippedHighlightsPct, 0.24f),
+            crushedShadowsPct = lerp(prev.crushedShadowsPct, raw.crushedShadowsPct, 0.24f),
+            avgR = lerp(prev.avgR, raw.avgR, 0.24f),
+            avgG = lerp(prev.avgG, raw.avgG, 0.24f),
+            avgB = lerp(prev.avgB, raw.avgB, 0.24f),
+            warmthScore = lerp(prev.warmthScore, raw.warmthScore, 0.24f),
+            saturationMean = lerp(prev.saturationMean, raw.saturationMean, 0.24f),
+            upperBlueScore = lerp(prev.upperBlueScore, raw.upperBlueScore, 0.24f),
+            sharpnessMetric = lerp(prev.sharpnessMetric, raw.sharpnessMetric, 0.24f),
+            balanceX = lerp(prev.balanceX, raw.balanceX, 0.24f),
+            balanceY = lerp(prev.balanceY, raw.balanceY, 0.24f)
+        )
+        smoothedAnalysis = out
+        return out
+    }
+
+    private fun handleLiveAnalysis(rawAnalysis: LiveAnalysis) {
+        if (_state.value.mode == CameraMode.VIDEO) {
+            _liveAnalysis.value = rawAnalysis
+            return
+        }
+        val analysis = smoothedSceneAnalysis(rawAnalysis)
         val previous = _liveAnalysis.value
         _liveAnalysis.value = analysis
         val cur = _state.value
         val now = System.currentTimeMillis()
 
-        // Smart Auto EV (only when user isn't in Manual mode and smartAutoEv is active)
-        if (cur.mode != CameraMode.MANUAL && cur.mode != CameraMode.VIDEO && cur.settings.smartAutoEv && !cur.manual.focusLocked) {
+        // User EV override wins over Smart Auto EV until double-tapped/reset/mode change.
+        if (cur.mode != CameraMode.MANUAL && cur.mode != CameraMode.VIDEO && cur.manualEvOverride) {
+            if (now - lastAutoEvMs >= 650L) {
+                lastAutoEvMs = now
+                applyEvIfChanged(cur.manual.evIndex)
+            }
+        } else if (cur.mode != CameraMode.MANUAL && cur.mode != CameraMode.VIDEO && cur.settings.smartAutoEv && !cur.manual.focusLocked) {
             if (now - lastAutoEvMs >= 650L) {
                 lastAutoEvMs = now
                 val targetStops = SmartCoach.computeAutoEvStops(analysis)
@@ -490,12 +613,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     target = cur.manual.evIndex
                 }
 
-                // Always re-assert the exposure compensation (even if unchanged) so a capture,
-                // focus re-metering, or extension session can never silently drop it.
-                cameraController.setExposureCompensationIndex(target)
+                applyEvIfChanged(target)
                 if (target != cur.manual.evIndex) {
                     _state.update { it.copy(manual = it.manual.copy(evIndex = target)) }
                 }
+            }
+        }
+
+        val primaryFace = cur.faces.firstOrNull()
+        if (primaryFace != null && cur.settings.faceTrackingEnabled && cur.settings.faceAutoFocus &&
+            cur.mode != CameraMode.MANUAL && cur.mode != CameraMode.VIDEO &&
+            !cur.aeAfLocked && !cur.manual.focusLocked && !cur.isCapturing && !cur.isRecording
+        ) {
+            val cx = primaryFace.bounds.centerX()
+            val cy = primaryFace.bounds.centerY()
+            val moved = abs(cx - lastFaceFocusX) > 0.06f || abs(cy - lastFaceFocusY) > 0.06f
+            if ((primaryFace.id != lastFaceFocusId || moved) && now - lastFaceFocusMs >= 1600L) {
+                lastFaceFocusMs = now
+                lastFaceFocusId = primaryFace.id
+                lastFaceFocusX = cx
+                lastFaceFocusY = cy
+                cameraController.focusOnFace(cx, cy)
             }
         }
 
@@ -551,12 +689,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Preview of the Auto IA recipe (refresh ~700ms or when the scene changes) for live tint/HUD
-        val autoPreview = if (cur.mode == CameraMode.VIDEO) {
+        val autoPreview = if (cur.mode == CameraMode.VIDEO || cur.isCapturing || cur.isProcessing) {
             cur.autoAiPreviewRecipe
         } else if (now - lastAutoPreviewMs >= 700L || analysis.scene != lastAutoPreviewScene) {
             lastAutoPreviewMs = now
             lastAutoPreviewScene = analysis.scene
-            ImageEnhancer.buildSmartRecipe(PhotoPreset.AUTO_AI, analysis, enableSmartSceneTuning = true)
+            val hardwareEv = if (!cur.manualEvOverride && cur.settings.smartAutoEv &&
+                !cur.manual.focusLocked
+            ) {
+                cur.manual.evIndex * cur.manual.evStep
+            } else 0f
+            ImageEnhancer.buildSmartRecipe(
+                preset = PhotoPreset.AUTO_AI,
+                analysis = analysis,
+                enableSmartSceneTuning = true,
+                appliedHardwareEv = hardwareEv
+            )
         } else {
             cur.autoAiPreviewRecipe
         }
@@ -589,12 +737,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         countdownJob?.cancel()
         val autoPreset = when (mode) {
             CameraMode.AUTO_PRO -> PhotoPreset.AUTO_AI
+            CameraMode.FIP -> PhotoPreset.FIP_NATURAL
             CameraMode.PORTRAIT -> PhotoPreset.PORTRAIT_WARM
             CameraMode.NIGHT -> PhotoPreset.CLEAN_NIGHT
             CameraMode.MANUAL -> PhotoPreset.NATURAL_PRO
             CameraMode.VIDEO -> cur.selectedPreset
         }
         val autoZoom = when {
+            mode == CameraMode.FIP -> 1f
             mode == CameraMode.PORTRAIT && cur.lensFacing == CameraSelector.LENS_FACING_BACK &&
                 cur.maxZoom >= 2f -> 2f
             // Ultra-wide auxiliary has no OIS and limited video modes: start video on 1x main
@@ -607,12 +757,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 selectedPreset = autoPreset,
                 currentZoom = autoZoom,
                 usingUltraWide = cameraController.hasUltraWideLens(cur.lensFacing) && autoZoom < 0.88f,
+                fallbackStandardResolution = false,
                 countdownRemaining = 0,
                 longExposureMode = if (mode == CameraMode.MANUAL) it.longExposureMode else LongExposureMode.OFF,
                 coachHudDismissed = false,
                 showCoachExpanded = false,
+                faces = emptyList(),
+                manualEvOverride = false,
+                manual = it.manual.copy(evIndex = 0),
                 showProSliders = mode == CameraMode.MANUAL,
-                showPresetStrip = if (mode == CameraMode.MANUAL || mode == CameraMode.VIDEO) false else it.showPresetStrip
+                showPresetStrip = if (mode == CameraMode.MANUAL || mode == CameraMode.VIDEO || mode == CameraMode.FIP) false else it.showPresetStrip
             )
         }
         hapticTick()
@@ -630,7 +784,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             CameraSelector.LENS_FACING_BACK
         }
-        _state.update { it.copy(lensFacing = next, currentZoom = 1f, usingUltraWide = false) }
+        _state.update {
+            it.copy(
+                lensFacing = next,
+                currentZoom = 1f,
+                usingUltraWide = false,
+                fallbackStandardResolution = false,
+                faces = emptyList(),
+                manualEvOverride = false,
+                manual = it.manual.copy(evIndex = 0)
+            )
+        }
         hapticTick()
         rebindCamera()
     }
@@ -683,19 +847,46 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectPreset(preset: PhotoPreset) {
-        if (_state.value.mode == CameraMode.VIDEO) return
+        if (_state.value.mode == CameraMode.VIDEO || _state.value.mode == CameraMode.FIP) return
         _state.update { it.copy(selectedPreset = preset) }
         hapticTick()
     }
 
+    fun setFipStyle(style: FipStyle) {
+        val cur = _state.value
+        if (cur.mode != CameraMode.FIP || cur.settings.fipStyle == style) return
+        updateSettings(cur.settings.copy(fipStyle = style))
+        hapticTick()
+    }
+
     fun togglePresetStrip() {
-        if (_state.value.mode == CameraMode.VIDEO) return
+        if (_state.value.mode == CameraMode.VIDEO || _state.value.mode == CameraMode.FIP) return
         _state.update { it.copy(showPresetStrip = !it.showPresetStrip, showProSliders = false) }
     }
 
     fun toggleProSliders() {
-        if (_state.value.mode == CameraMode.VIDEO) return
+        if (_state.value.mode == CameraMode.VIDEO || _state.value.mode == CameraMode.FIP) return
         _state.update { it.copy(showProSliders = !it.showProSliders, showPresetStrip = false) }
+    }
+
+    fun collapseControlPanels() {
+        val cur = _state.value
+        if (cur.showPresetStrip || cur.showProSliders) {
+            _state.update { it.copy(showPresetStrip = false, showProSliders = false) }
+        }
+    }
+
+    fun toggleCleanMode() {
+        val next = !_state.value.cleanMode
+        _state.update {
+            it.copy(
+                cleanMode = next,
+                showPresetStrip = false,
+                showProSliders = false,
+                showCoachExpanded = false
+            )
+        }
+        hapticTick()
     }
 
     fun toggleCoachExpanded() {
@@ -720,9 +911,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Pare a gravação para alterar ajustes da câmera")
             return
         }
-        _state.update { it.copy(settings = newSettings) }
+        _state.update {
+            it.copy(
+                settings = newSettings,
+                faces = if (newSettings.faceTrackingEnabled) it.faces else emptyList()
+            )
+        }
+        if (!newSettings.faceTrackingEnabled) smoothedFaces = emptyMap()
         viewModelScope.launch { settingsStore.update(newSettings) }
         updateHandsFree()
+        cameraController.setAnalysisMaskFlags(
+            newSettings.showZebraStripes,
+            newSettings.showFocusPeaking
+        )
         if (needsRebind) rebindCamera()
     }
 
@@ -769,11 +970,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Configurado para: ${tip.title}")
     }
 
-    fun tapToFocus(x: Float, y: Float, lock: Boolean = false) {
+    fun tapToFocus(
+        x: Float,
+        y: Float,
+        lock: Boolean = false
+    ) {
         val pv = activePreviewView ?: return
-        cameraController.tapToFocus(pv, x, y, lock)
+        if (pv.width <= 0 || pv.height <= 0) return
+        val localX = x.coerceIn(0f, pv.width.toFloat())
+        val localY = y.coerceIn(0f, pv.height.toFloat())
+        cameraController.tapToFocus(pv, localX, localY, lock)
         _state.update { it.copy(aeAfLocked = lock, manual = it.manual.copy(focusLocked = lock)) }
         hapticTick()
+    }
+
+    private fun applyEvIfChanged(index: Int) {
+        if (lastAppliedEvIndex == index) return
+        lastAppliedEvIndex = index
+        cameraController.setExposureCompensationIndex(index)
     }
 
     fun unlockFocus() {
@@ -793,8 +1007,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val cur = _state.value
         val clamped = index.coerceIn(cur.manual.evMinIndex, cur.manual.evMaxIndex)
         val updated = cur.manual.copy(evIndex = clamped)
-        _state.update { it.copy(manual = updated) }
-        cameraController.setExposureCompensationIndex(clamped)
+        _state.update { it.copy(manual = updated, manualEvOverride = clamped != 0 || it.manualEvOverride) }
+        applyEvIfChanged(clamped)
+    }
+
+    fun resetAutoExposure() {
+        val reset = _state.value.manual.copy(evIndex = 0)
+        stableEvTarget = 0
+        evStableCount = 0
+        _state.update { it.copy(manual = reset, manualEvOverride = false) }
+        applyEvIfChanged(0)
+        hapticTick()
     }
 
     fun setManualIso(iso: Int?) {
@@ -810,16 +1033,46 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setWbMode(wb: WhiteBalanceMode) {
-        val updated = _state.value.manual.copy(wbMode = wb)
+        val updated = _state.value.manual.copy(wbMode = wb, kelvin = null)
         _state.update { it.copy(manual = updated) }
         cameraController.applyManualSettings(updated, _state.value.mode == CameraMode.MANUAL)
+    }
+
+    fun setKelvin(kelvin: Int?) {
+        val updated = _state.value.manual.copy(kelvin = kelvin?.coerceIn(2000, 8000))
+        _state.update { it.copy(manual = updated) }
+        cameraController.applyManualSettings(updated, _state.value.mode == CameraMode.MANUAL)
+    }
+
+    fun setManualFocus(diopters: Float?) {
+        val cur = _state.value
+        val updated = cur.manual.copy(
+            manualFocus = diopters?.coerceIn(0f, cur.manual.manualFocusMax.coerceAtLeast(0f))
+        )
+        _state.update { it.copy(manual = updated) }
+        cameraController.applyManualSettings(updated, cur.mode == CameraMode.MANUAL)
     }
 
     fun resetManualSettings() {
         val cur = _state.value
         if (cur.isCapturing) return
-        val reset = cur.manual.copy(evIndex = 0, iso = null, shutterSpeedNs = null, wbMode = WhiteBalanceMode.AUTO, focusLocked = false)
-        _state.update { it.copy(manual = reset, aeAfLocked = false, longExposureMode = LongExposureMode.OFF) }
+        val reset = cur.manual.copy(
+            evIndex = 0,
+            iso = null,
+            shutterSpeedNs = null,
+            wbMode = WhiteBalanceMode.AUTO,
+            kelvin = null,
+            manualFocus = null,
+            focusLocked = false
+        )
+        _state.update {
+            it.copy(
+                manual = reset,
+                manualEvOverride = false,
+                aeAfLocked = false,
+                longExposureMode = LongExposureMode.OFF
+            )
+        }
         cameraController.cancelFocusLock()
         cameraController.applyManualSettings(reset, false)
         showToast("Exposição e cores em Auto")

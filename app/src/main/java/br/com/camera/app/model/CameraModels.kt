@@ -7,10 +7,38 @@ import androidx.compose.runtime.Immutable
 @Immutable
 enum class CameraMode(val label: String) {
     AUTO_PRO("AUTO IA"),
+    FIP("FIP"),
     PORTRAIT("RETRATO"),
     NIGHT("NOITE"),
     MANUAL("PRO"),
     VIDEO("VÍDEO")
+}
+
+enum class FipStyle(val label: String) {
+    DEFAULT("Padrão"),
+    RICH_CONTRAST("Contraste"),
+    WARM("Quente"),
+    COOL("Frio");
+
+    /** Receita deliberadamente sutil usada apenas no preview ao vivo. */
+    fun previewRecipe(): EnhancementRecipe = when (this) {
+        DEFAULT -> EnhancementRecipe(
+            contrast = 0.01f, highlights = -0.02f, shadows = 0.02f,
+            vibrance = 0.02f, temperature = 0.01f
+        )
+        RICH_CONTRAST -> EnhancementRecipe(
+            contrast = 0.035f, highlights = -0.03f, shadows = 0.02f,
+            vibrance = 0.03f, temperature = 0.005f
+        )
+        WARM -> EnhancementRecipe(
+            contrast = 0.01f, highlights = -0.02f, shadows = 0.02f,
+            vibrance = 0.02f, temperature = 0.03f, tint = 0.006f
+        )
+        COOL -> EnhancementRecipe(
+            contrast = 0.015f, highlights = -0.02f, shadows = 0.02f,
+            vibrance = 0.02f, temperature = -0.028f, tint = -0.003f
+        )
+    }
 }
 
 enum class VideoCodec(val label: String, val mime: String) {
@@ -52,7 +80,8 @@ enum class VideoQuality(
 
 enum class CaptureAspectRatio(val label: String, val ratioValue: Float) {
     RATIO_4_3("4:3", 4f / 3f),     // Native full sensor area (best quality on HP3!)
-    RATIO_16_9("16:9", 16f / 9f),
+    RATIO_16_9("16:9", 16f / 9f),  // Horizontal widescreen frame
+    RATIO_9_16("9:16", 9f / 16f),  // Vertical full-screen frame (Reels/Shorts)
     RATIO_1_1("1:1", 1f)
 }
 
@@ -99,6 +128,9 @@ enum class SceneType(val label: String) {
     HARSH_SUN("Sol Forte"),
     PORTRAIT("Retrato"),
     LANDSCAPE("Paisagem / Céu"),
+    SUNSET("Pôr do sol"),
+    FOOD_HOT("Comida quente"),
+    DOCUMENT("Documento / Texto"),
     FOOD_WARM("Comida / Quente"),
     HAZY_LENS("Lente / Neblina")
 }
@@ -145,6 +177,20 @@ enum class PhotoPreset(
             shadows = 0.06f,
             saturation = 0f,
             vibrance = 0.06f,
+            sharpness = 0.10f
+        )
+    ),
+    FIP_NATURAL(
+        id = "fip_natural",
+        label = "FIP Natural",
+        subtitle = "Fusão HDR, luz limpa e cor natural de iPhone",
+        baseRecipe = EnhancementRecipe(
+            contrast = 0.02f,
+            highlights = -0.04f,
+            shadows = 0.04f,
+            saturation = 0f,
+            vibrance = 0.03f,
+            temperature = 0.015f,
             sharpness = 0.10f
         )
     ),
@@ -289,6 +335,13 @@ data class StudioVariation(
 )
 
 @Immutable
+data class TrackedFace(
+    val id: Int,
+    val bounds: android.graphics.RectF,
+    val score: Int = 1
+)
+
+@Immutable
 data class LiveAnalysis(
     val meanLuma: Float = 128f,            // 0..255
     val stdLuma: Float = 50f,              // contrast indicator
@@ -300,6 +353,9 @@ data class LiveAnalysis(
     val avgG: Float = 128f,
     val avgB: Float = 128f,
     val warmthScore: Float = 0f,           // > 0 warm/yellow cast, < 0 cool/blue cast
+    val centerWarmth: Float = 0f,          // warmth in the central subject area
+    val upperWarmth: Float = 0f,           // warm sky / sunset signal in the upper third
+    val lowerWarmth: Float = 0f,           // warm lower region (food / table)
     val saturationMean: Float = 0.25f,     // 0..1
     val upperBlueScore: Float = 0f,        // sky detection 0..1
     val sharpnessMetric: Float = 0.5f,     // 0..1 relative Laplacian energy
@@ -363,6 +419,9 @@ data class ManualSettings(
     val shutterMinNs: Long = 1_000_000L,    // 1/1000s
     val shutterMaxNs: Long = 250_000_000L,  // 1/4s
     val wbMode: WhiteBalanceMode = WhiteBalanceMode.AUTO,
+    val kelvin: Int? = null,                // null = Auto; manual WB temperature
+    val manualFocus: Float? = null,         // null = Auto; diopters (0 = infinity)
+    val manualFocusMax: Float = 0f,         // max diopters exposed by the active lens
     val focusLocked: Boolean = false
 )
 
@@ -410,6 +469,7 @@ data class CameraSettings(
     val aspectRatio: CaptureAspectRatio = CaptureAspectRatio.RATIO_4_3,
     val jpegQuality: Int = 100,
     val colorProfile: br.com.camera.app.processing.ColorProfile = br.com.camera.app.processing.ColorProfile.SRGB,
+    val fipStyle: FipStyle = FipStyle.DEFAULT,
     val autoOpenStudio: Boolean = false,
     val hapticFeedback: Boolean = true,
     val shutterSound: Boolean = false,
@@ -433,7 +493,9 @@ data class CameraSettings(
     val showFocusPeaking: Boolean = false,
     val handFreeCapture: Boolean = false,
     val voiceCommands: Boolean = false,
-    val saveLocationExif: Boolean = false
+    val saveLocationExif: Boolean = false,
+    val faceTrackingEnabled: Boolean = true,
+    val faceAutoFocus: Boolean = true
 )
 
 data class LensInfoItem(
@@ -444,7 +506,16 @@ data class LensInfoItem(
     val aperture: Float,
     val maxJpegSize: Size,
     val supportsOis: Boolean,
-    val supportsRaw: Boolean
+    val supportsRaw: Boolean,
+    val highResJpegSizes: List<Size> = emptyList(),
+    val maximumResolutionJpegSizes: List<Size> = emptyList(),
+    val rawSizes: List<Size> = emptyList(),
+    val maximumResolutionRawSizes: List<Size> = emptyList(),
+    val pixelArraySize: Size = Size(0, 0),
+    val supportsUltraHighResolution: Boolean = false,
+    val physicalCameraIds: List<String> = emptyList(),
+    val minZoomRatio: Float = 1f,
+    val diagnostic: String = ""
 )
 
 @Immutable
@@ -460,6 +531,9 @@ data class DeviceDiagnostics(
     val supportsNightExtension: Boolean = false,
     val supportsBokehExtension: Boolean = false,
     val maxJpegResolution: String = "-",
+    val resolutionDiagnostics: List<String> = emptyList(),
+    val auxiliaryDiagnostics: String = "-",
+    val wideDiagnostic: String = "-",
     val availableLenses: List<LensInfoItem> = emptyList(),
     val isRedmiNote13Pro: Boolean = false,
     val supportsHevc: Boolean = false,
