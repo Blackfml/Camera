@@ -20,10 +20,11 @@ import java.util.Locale
 /** Re-encodes a recorded H.264 MP4 to HEVC/H.265 using the platform encoder (no native libs). */
 object HevcTranscoder {
     fun transcodeToGallery(context: Context, inputUri: Uri, fallbackName: String): Uri? {
-        val tmp = File(context.cacheDir, "hevc_${System.currentTimeMillis()}.mp4")
+        val tmp = File(context.cacheDir, "hevc_${System.nanoTime()}.mp4")
         var insertedUri: Uri? = null
         return try {
             if (!transcode(context, inputUri, tmp)) return null
+            if (!tmp.exists() || tmp.length() <= 0L) return null
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, fallbackName)
@@ -170,6 +171,10 @@ object HevcTranscoder {
                         if (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) decoderDone = true
                         progressed = true
                     } else if (o == MediaCodec.INFO_TRY_AGAIN_LATER) break
+                    else if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        progressed = true
+                        break
+                    } else break
                 }
                 while (true) {
                     val o = createdEncoder.dequeueOutputBuffer(encInfo, if (idle && !progressed) idleTimeoutUs else 0L)
@@ -201,6 +206,7 @@ object HevcTranscoder {
                             progressed = true
                             if (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) { encoderDone = true; break }
                         }
+                        else -> break
                     }
                 }
                 if (decoderDone && !encoderEosSignaled) {

@@ -187,7 +187,6 @@ data class CameraUiState(
     val studioVariationThumbs: Map<String, Bitmap> = emptyMap(),
     val studioSourceUri: Uri? = null,
     val studioOriginalPath: String? = null,
-    val studioAutoSaveUri: Uri? = null,
     val isStudioWorking: Boolean = false,
     val studioSavedFeedback: String? = null,
     val studioSceneLabel: String = "Cena",
@@ -214,7 +213,8 @@ data class CameraUiState(
     val deviceOrientationDegrees: Int = 0,
     val timelapseInterval: TimelapseInterval = TimelapseInterval.OFF,
     val isTimelapseActive: Boolean = false,
-    val isTimelapseEncoding: Boolean = false
+    val isTimelapseEncoding: Boolean = false,
+    val isHevcEncoding: Boolean = false
 )
 
 @OptIn(ExperimentalCamera2Interop::class)
@@ -276,7 +276,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal val captureQueue = Channel<PendingCapture>(Channel.UNLIMITED)
     internal val maxPendingCaptures = 12
 
-    internal var studioAutoSaveJob: Job? = null
     internal var studioHistoryCommitJob: Job? = null
     internal var pendingStudioHistoryRecipe: EnhancementRecipe? = null
     internal val studioHistory = RecipeHistory()
@@ -762,7 +761,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (cur.settings.smartAutoCapture && cur.screen == AppScreen.CAMERA &&
             !cur.isCapturing && !cur.isProcessing && cur.isCameraReady &&
             cur.mode != CameraMode.MANUAL && cur.mode != CameraMode.VIDEO &&
-            !cur.isRecording && cur.countdownRemaining == 0
+            !cur.isRecording && !cur.isTimelapseEncoding && !cur.isHevcEncoding &&
+            cur.countdownRemaining == 0
         ) {
             val ready = analysis.faceCount > 0 && cur.level.isSteady && cur.level.isLevel &&
                 (abs(analysis.centerLuma - analysis.borderLuma) < 55f)
@@ -825,6 +825,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (cur.isCapturing) {
             showToast("Aguarde a captura terminar")
+            return
+        }
+        if (cur.isTimelapseEncoding || cur.isHevcEncoding) {
+            showToast("Aguarde o processamento terminar")
             return
         }
         countdownJob?.cancel()
@@ -1214,6 +1218,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun onShutterClicked() {
         val st = _state.value
         if (st.isCapturing || !st.isCameraReady) return
+        if (st.isTimelapseEncoding || st.isHevcEncoding) {
+            showToast("Aguarde o processamento terminar")
+            return
+        }
 
         if (st.mode == CameraMode.VIDEO) {
             if (st.isTimelapseActive) {

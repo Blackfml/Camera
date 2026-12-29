@@ -87,6 +87,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -1667,7 +1668,8 @@ class CameraController(
         val captureFromPreview = Runnable {
             val surfaceView = findSurfaceView(preview)
             if (surfaceView != null && surfaceView.holder.surface.isValid &&
-                surfaceView.width > 0 && surfaceView.height > 0) {
+                surfaceView.width > 0 && surfaceView.height > 0
+            ) {
                 val thread = HandlerThread("CameraSnapshot")
                 thread.start()
                 val bitmap = runCatching {
@@ -1679,25 +1681,38 @@ class CameraController(
                     return@Runnable
                 }
                 val handler = Handler(thread.looper)
+                val finished = AtomicBoolean(false)
+                val timeout = Runnable {
+                    if (finished.compareAndSet(false, true)) {
+                        handler.removeCallbacksAndMessages(null)
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        thread.quitSafely()
+                        mainExecutor.execute { captureFallbackSnapshot(preview, outputFile, onComplete) }
+                    }
+                }
+                handler.postDelayed(timeout, 3000L)
                 val requested = runCatching {
                     PixelCopy.request(surfaceView, bitmap, { result ->
+                        if (!finished.compareAndSet(false, true)) return@request
+                        handler.removeCallbacksAndMessages(null)
                         if (result == PixelCopy.SUCCESS) {
                             saveSnapshotBitmap(bitmap, outputFile) {
-                                onComplete(it)
                                 thread.quitSafely()
+                                onComplete(it)
                             }
                         } else {
-                            bitmap.recycle()
+                            if (!bitmap.isRecycled) bitmap.recycle()
                             thread.quitSafely()
-                            captureFallbackSnapshot(preview, outputFile, onComplete)
+                            mainExecutor.execute { captureFallbackSnapshot(preview, outputFile, onComplete) }
                         }
                     }, handler)
                     true
                 }.getOrDefault(false)
-                if (!requested) {
-                    bitmap.recycle()
+                if (!requested && finished.compareAndSet(false, true)) {
+                    handler.removeCallbacksAndMessages(null)
+                    if (!bitmap.isRecycled) bitmap.recycle()
                     thread.quitSafely()
-                    captureFallbackSnapshot(preview, outputFile, onComplete)
+                    mainExecutor.execute { captureFallbackSnapshot(preview, outputFile, onComplete) }
                 }
             } else {
                 captureFallbackSnapshot(preview, outputFile, onComplete)
@@ -1720,6 +1735,47 @@ class CameraController(
         return null
     }
 
+    fun takePreviewFrameToFile(outputFile: File, onComplete: (Boolean) -> Unit) {
+        val capture = Runnable {
+            val bitmap = runCatching { currentPreviewView?.bitmap }.getOrNull()
+            if (bitmap == null) {
+                onComplete(false)
+                return@Runnable
+            }
+            val submitted = runCatching {
+                analysisExecutor.execute {
+                    var ok = false
+                    try {
+                        FileOutputStream(outputFile).use { out ->
+                            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
+                                error("Falha ao comprimir quadro")
+                            }
+                        }
+                        if (outputFile.length() <= 0L) error("Quadro vazio")
+                        ok = true
+                    } catch (_: Throwable) {
+                        ok = false
+                        runCatching { outputFile.delete() }
+                    } finally {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                    }
+                    mainExecutor.execute { onComplete(ok) }
+                }
+                true
+            }.getOrDefault(false)
+            if (!submitted) {
+                if (!bitmap.isRecycled) bitmap.recycle()
+                runCatching { outputFile.delete() }
+                mainExecutor.execute { onComplete(false) }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            capture.run()
+        } else {
+            mainExecutor.execute(capture)
+        }
+    }
+
     private fun captureFallbackSnapshot(
         preview: PreviewView,
         outputFile: File,
@@ -1740,26 +1796,43 @@ class CameraController(
         outputFile: File,
         onComplete: (Boolean) -> Unit
     ) {
-        analysisExecutor.execute {
-            val ok = runCatching {
-                val matrix = Matrix()
-                when (targetRotation) {
-                    Surface.ROTATION_90 -> matrix.postRotate(90f)
-                    Surface.ROTATION_180 -> matrix.postRotate(180f)
-                    Surface.ROTATION_270 -> matrix.postRotate(270f)
-                }
-                val rotated = if (matrix.isIdentity) bitmap else
-                    Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        val submitted = runCatching {
+            analysisExecutor.execute {
+                var ok = false
                 try {
-                    FileOutputStream(outputFile).use { out ->
-                        rotated.compress(Bitmap.CompressFormat.JPEG, 94, out)
+                    val matrix = Matrix()
+                    when (targetRotation) {
+                        Surface.ROTATION_90 -> matrix.postRotate(90f)
+                        Surface.ROTATION_180 -> matrix.postRotate(180f)
+                        Surface.ROTATION_270 -> matrix.postRotate(270f)
                     }
+                    val rotated = if (matrix.isIdentity) bitmap else
+                        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                    try {
+                        FileOutputStream(outputFile).use { out ->
+                            if (!rotated.compress(Bitmap.CompressFormat.JPEG, 94, out)) {
+                                error("Falha ao comprimir snapshot")
+                            }
+                        }
+                        if (outputFile.length() <= 0L) error("Snapshot vazio")
+                        ok = true
+                    } finally {
+                        if (rotated !== bitmap) rotated.recycle()
+                    }
+                } catch (_: Throwable) {
+                    ok = false
+                    runCatching { outputFile.delete() }
                 } finally {
-                    if (rotated !== bitmap) rotated.recycle()
-                    bitmap.recycle()
+                    if (!bitmap.isRecycled) bitmap.recycle()
                 }
-            }.getOrDefault(false)
-            mainExecutor.execute { onComplete(ok) }
+                mainExecutor.execute { onComplete(ok) }
+            }
+            true
+        }.getOrDefault(false)
+        if (!submitted) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            runCatching { outputFile.delete() }
+            mainExecutor.execute { onComplete(false) }
         }
     }
 

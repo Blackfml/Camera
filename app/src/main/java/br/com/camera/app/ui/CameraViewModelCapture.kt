@@ -160,8 +160,9 @@ import kotlin.math.roundToInt
     }
 
     internal fun CameraViewModel.executeCapture() {
-        val ctx = getApplication<Application>()
         val st = _state.value
+        if (st.isTimelapseEncoding || st.isHevcEncoding) return
+        val ctx = getApplication<Application>()
         val liveAnalysisAtShutter = _liveAnalysis.value
         val tempFile = File(ctx.cacheDir, "raw_capture_${System.currentTimeMillis()}.jpg")
 
@@ -662,18 +663,25 @@ import kotlin.math.roundToInt
                             true
                         ) else null
 
-                        // Keep an unprocessed full-res copy so Studio can show an honest
-                        // "Antes" and re-render edits from the real original.
+                        val studioBaseRecipe = if (isFip) EnhancementRecipe() else recipe
                         runCatching {
                             cleanupOldStudioOriginals(ctx.cacheDir, _state.value.studioOriginalPath)
                             val rawKeep = File(ctx.cacheDir, "studio_original_${System.currentTimeMillis()}.jpg")
-                            val keepBitmap = fipOriginalBase ?: oriented
                             FileOutputStream(rawKeep).use { out ->
-                                keepBitmap.compress(Bitmap.CompressFormat.JPEG, 100, out)
+                                oriented.compress(Bitmap.CompressFormat.JPEG, 100, out)
+                            }
+                            if (rawKeep.length() > 0L) {
+                                runCatching {
+                                    ImageEnhancer.copyExif(
+                                        tempFile.absolutePath,
+                                        rawKeep.absolutePath,
+                                        "camera | Original"
+                                    )
+                                }
                             }
                             lastOriginalPath = rawKeep.absolutePath
                             lastOriginalForUri = finalUri
-                            lastCaptureRecipe = recipe
+                            lastCaptureRecipe = studioBaseRecipe
                             lastCapturePreset = snapshot.selectedPreset
                         }
 
@@ -683,20 +691,19 @@ import kotlin.math.roundToInt
                             val eval = captureEval
                             val variations = ImageEnhancer.buildAutoVariations(captureAnalysis, recipe.portraitFx)
                             val variationThumbs = buildVariationThumbs(oriented, variations, captureAnalysis.faceCount)
-                            studioAutoSaveJob?.cancel()
                             studioRenderJob?.cancel()
                             studioLut = null
                             cleanupOldStudioOriginals(ctx.cacheDir, lastOriginalPath)
-                            resetStudioHistory(recipe)
+                            resetStudioHistory(studioBaseRecipe)
                             _state.update {
                                 it.copy(
                                     screen = AppScreen.STUDIO,
                                     isStudioWorking = false,
                                     studioOriginalBitmap = downscaleForStudio(oriented),
                                     studioEditedBitmap = downscaleForStudio(enhanced),
-                                    studioRecipe = recipe,
+                                    studioRecipe = studioBaseRecipe,
                                     studioPreset = snapshot.selectedPreset,
-                                    studioAutoBaseRecipe = if (snapshot.selectedPreset == PhotoPreset.AUTO_AI) recipe else null,
+                                    studioAutoBaseRecipe = if (snapshot.selectedPreset == PhotoPreset.AUTO_AI) studioBaseRecipe else null,
                                     studioAutoIntensity = if (snapshot.selectedPreset == PhotoPreset.AUTO_AI) 1f else 0f,
                                     studioWbPicking = false,
                                     studioEvaluation = eval,
@@ -704,7 +711,6 @@ import kotlin.math.roundToInt
                                     studioVariationThumbs = variationThumbs,
                                     studioSourceUri = finalUri,
                                     studioOriginalPath = lastOriginalPath,
-                                    studioAutoSaveUri = finalUri,
                                     studioSavedFeedback = "Foto salva em Pictures/camera",
                                     studioSceneLabel = captureAnalysis.scene.label,
                                     studioResolution = MediaStoreHelper.resolutionLabel(enhanced.width, enhanced.height),

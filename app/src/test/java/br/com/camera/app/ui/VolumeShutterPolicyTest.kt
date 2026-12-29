@@ -14,7 +14,8 @@ class VolumeShutterPolicyTest {
         isTimelapseEncoding: Boolean = false,
         isCapturing: Boolean = false,
         countdownRemaining: Int = 0,
-        onboardingVisible: Boolean = false
+        onboardingVisible: Boolean = false,
+        isHevcEncoding: Boolean = false
     ): Boolean = volumeShutterAllowed(
         screen = screen,
         isCameraReady = isCameraReady,
@@ -24,7 +25,8 @@ class VolumeShutterPolicyTest {
         isTimelapseEncoding = isTimelapseEncoding,
         isCapturing = isCapturing,
         countdownRemaining = countdownRemaining,
-        onboardingVisible = onboardingVisible
+        onboardingVisible = onboardingVisible,
+        isHevcEncoding = isHevcEncoding
     )
 
     @Test fun allowedOnlyOnReadyCamera() {
@@ -44,6 +46,7 @@ class VolumeShutterPolicyTest {
         assertFalse(allowed(isRecording = true))
         assertFalse(allowed(isTimelapseActive = true))
         assertFalse(allowed(isTimelapseEncoding = true))
+        assertFalse(allowed(isHevcEncoding = true))
     }
 
     @Test fun blockedByCaptureAndCountdown() {

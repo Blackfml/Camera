@@ -194,6 +194,33 @@ class CameraStatePoliciesTest {
         )
     }
 
+    @Test fun videoShortcutBlocksWhileHevcIsEncoding() {
+        assertEquals(
+            VideoShortcutBlock.HEVC_ENCODING,
+            videoShortcutBlock(
+                hasCameraPermission = true,
+                isRecording = false,
+                isTimelapseActive = false,
+                isTimelapseEncoding = false,
+                isCapturing = false,
+                hasPendingCaptures = false,
+                isHevcEncoding = true
+            )
+        )
+        assertEquals(
+            VideoShortcutBlock.TIMELAPSE,
+            videoShortcutBlock(
+                hasCameraPermission = true,
+                isRecording = false,
+                isTimelapseActive = false,
+                isTimelapseEncoding = true,
+                isCapturing = false,
+                hasPendingCaptures = false,
+                isHevcEncoding = true
+            )
+        )
+    }
+
     @Test fun applyingProTipResetsManualControlsButKeepsRanges() {
         val original = ManualSettings(
             evIndex = 4,

@@ -222,12 +222,17 @@ import kotlin.math.roundToInt
 
     internal fun CameraViewModel.captureVideoSnapshot() {
         val cur = _state.value
+        if (cur.isTimelapseActive) {
+            showToast("Foto rápida indisponível durante timelapse")
+            return
+        }
         if (!cur.isRecording || cur.isRecordingPaused) {
             showToast("Inicie a gravação para capturar foto")
             return
         }
         val ctx = getApplication<Application>()
         val file = File(ctx.cacheDir, "snapshot_${System.currentTimeMillis()}.jpg")
+        val description = "camera | Vídeo | Snapshot"
         cameraController.takeVideoSnapshot(file) { ok ->
             if (!ok) {
                 file.delete()
@@ -235,40 +240,43 @@ import kotlin.math.roundToInt
                 return@takeVideoSnapshot
             }
             viewModelScope.launch(Dispatchers.IO) {
-                val saved = runCatching {
-                    val mirror = cur.lensFacing == CameraSelector.LENS_FACING_FRONT && !cur.settings.mirrorFront
-                    val uri = if (mirror) {
-                        val bmp = MediaStoreHelper.loadSampledBitmapFromFile(file.absolutePath, maxDim = 4096)
-                        if (bmp != null) {
-                            val mirrored = ImageEnhancer.mirrorHorizontal(bmp)
-                            if (mirrored !== bmp) bmp.recycle()
-                            val u = MediaStoreHelper.saveBitmapToGallery(
-                                context = ctx,
-                                bitmap = mirrored,
-                                displayName = MediaStoreHelper.generateFileName("VIDEO_SNAP"),
-                                quality = cur.settings.jpegQuality,
-                                exifSourcePath = null,
-                                description = "camera | Vídeo | Snapshot"
+                val saved = try {
+                    runCatching {
+                        MediaStoreHelper.writeSnapshotMetadata(ctx, file, description, cur.settings.saveLocationExif)
+                        val mirror = cur.lensFacing == CameraSelector.LENS_FACING_FRONT && !cur.settings.mirrorFront
+                        if (mirror) {
+                            val bmp = MediaStoreHelper.loadSampledBitmapFromFile(file.absolutePath, maxDim = 4096)
+                            if (bmp != null) {
+                                val mirrored = ImageEnhancer.mirrorHorizontal(bmp)
+                                if (mirrored !== bmp) bmp.recycle()
+                                val u = MediaStoreHelper.saveBitmapToGallery(
+                                    context = ctx,
+                                    bitmap = mirrored,
+                                    displayName = MediaStoreHelper.generateFileName("VIDEO_SNAP"),
+                                    quality = cur.settings.jpegQuality,
+                                    exifSourcePath = file.absolutePath,
+                                    description = description
+                                )
+                                mirrored.recycle()
+                                u
+                            } else MediaStoreHelper.saveJpegFileToGallery(
+                                ctx,
+                                file,
+                                MediaStoreHelper.generateFileName("VIDEO_SNAP"),
+                                description
                             )
-                            mirrored.recycle()
-                            u
-                        } else MediaStoreHelper.saveJpegFileToGallery(
-                            ctx,
-                            file,
-                            MediaStoreHelper.generateFileName("VIDEO_SNAP"),
-                            "camera | Vídeo | Snapshot"
-                        )
-                    } else {
-                        MediaStoreHelper.saveJpegFileToGallery(
-                            ctx,
-                            file,
-                            MediaStoreHelper.generateFileName("VIDEO_SNAP"),
-                            "camera | Vídeo | Snapshot"
-                        )
-                    }
+                        } else {
+                            MediaStoreHelper.saveJpegFileToGallery(
+                                ctx,
+                                file,
+                                MediaStoreHelper.generateFileName("VIDEO_SNAP"),
+                                description
+                            )
+                        }
+                    }.getOrNull()
+                } finally {
                     file.delete()
-                    uri
-                }.getOrNull()
+                }
                 withContext(Dispatchers.Main) {
                     if (saved != null) {
                         showToast("Foto rápida salva em Pictures/camera")
@@ -424,7 +432,7 @@ import kotlin.math.roundToInt
 
     internal fun CameraViewModel.setVideoCodec(codec: VideoCodec) {
         val cur = _state.value
-        if (cur.isRecording) {
+        if (cur.isRecording || cur.isTimelapseEncoding || cur.isHevcEncoding) {
             showToast("Pare a gravação para mudar o codec")
             return
         }
@@ -440,7 +448,7 @@ import kotlin.math.roundToInt
 
     internal fun CameraViewModel.cycleTimelapseInterval() {
         val cur = _state.value
-        if (cur.isRecording || cur.isTimelapseEncoding) { showToast("Pare a gravação primeiro"); return }
+        if (cur.isRecording || cur.isTimelapseEncoding || cur.isHevcEncoding) { showToast("Pare a gravação primeiro"); return }
         val entries = TimelapseInterval.entries
         val next = entries[(entries.indexOf(cur.timelapseInterval) + 1) % entries.size]
         _state.update { it.copy(timelapseInterval = next) }
@@ -449,9 +457,9 @@ import kotlin.math.roundToInt
 
     internal fun CameraViewModel.startTimelapseRecording() {
         val st = _state.value
-        if (st.isRecording || st.isTimelapseEncoding || st.timelapseInterval == TimelapseInterval.OFF) return
-        if (st.mode == CameraMode.VIDEO) {
-            showToast("Timelapse não disponível no modo vídeo")
+        if (st.isRecording || st.isTimelapseEncoding || st.isHevcEncoding || st.timelapseInterval == TimelapseInterval.OFF) return
+        if (st.mode != CameraMode.VIDEO) {
+            showToast("Timelapse disponível apenas no modo vídeo")
             return
         }
         val ctx = getApplication<Application>()
@@ -478,7 +486,7 @@ import kotlin.math.roundToInt
                 val raw = File(dir, "raw_${idx}_${System.currentTimeMillis()}.jpg")
                 val got = kotlinx.coroutines.CompletableDeferred<Boolean>()
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
-                    cameraController.takePhotoToFile(raw, { got.complete(true) }, { got.complete(false) })
+                    cameraController.takePreviewFrameToFile(raw) { got.complete(it) }
                 }
                 val ok = runCatching { got.await() }.getOrDefault(false)
                 if (!ok) {
@@ -616,7 +624,9 @@ import kotlin.math.roundToInt
     internal fun CameraViewModel.startVideoRecordingInternal(isRetry: Boolean) {
         val ctx = getApplication<Application>()
         val st = _state.value
-        if (st.mode != CameraMode.VIDEO || st.isRecording || st.isCapturing) return
+        if (st.mode != CameraMode.VIDEO || st.isRecording || st.isCapturing ||
+            st.isTimelapseEncoding || st.isHevcEncoding
+        ) return
         videoStopRequested = false
         if (!isRetry) {
             videoRetryJob?.cancel()
@@ -818,35 +828,53 @@ import kotlin.math.roundToInt
                     val uri = finalOutputUri
                     if (uri != Uri.EMPTY) {
                         val useHevc = _state.value.videoCodec == VideoCodec.HEVC && cameraController.isHevcEncoderAvailable()
-                        if (useHevc) showToast("Convertendo vídeo para H.265/HEVC…") else showToast("Vídeo salvo em Movies/camera (Filmes)")
+                        if (useHevc) {
+                            _state.update { it.copy(isHevcEncoding = true) }
+                            showToast("Convertendo vídeo para H.265/HEVC…")
+                        } else {
+                            showToast("Vídeo salvo em Movies/camera (Filmes)")
+                        }
                         hapticTick()
                         viewModelScope.launch(Dispatchers.IO) {
-                            val finalUri = if (useHevc) {
-                                val converted = runCatching {
-                                    HevcTranscoder.transcodeToGallery(
-                                        getApplication(),
-                                        uri,
-                                        "VID_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}_HEVC.mp4"
-                                    )
-                                }.getOrNull()
-                                if (converted != null) {
-                                    runCatching { getApplication<Application>().contentResolver.delete(uri, null, null) }
-                                    withContext(Dispatchers.Main) { showToast("Vídeo HEVC salvo em Movies/camera") }
-                                    converted
-                                } else {
-                                    withContext(Dispatchers.Main) { showToast("Conversão HEVC falhou; mantido H.264") }
-                                    null
+                            try {
+                                val finalUri = if (useHevc) {
+                                    val converted = runCatching {
+                                        HevcTranscoder.transcodeToGallery(
+                                            getApplication(),
+                                            uri,
+                                            "VID_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}_HEVC.mp4"
+                                        )
+                                    }.getOrNull()
+                                    if (converted != null) {
+                                        val removed = runCatching {
+                                            getApplication<Application>().contentResolver.delete(uri, null, null) > 0
+                                        }.getOrDefault(false)
+                                        withContext(Dispatchers.Main) {
+                                            showToast(
+                                                if (removed) "Vídeo HEVC salvo em Movies/camera"
+                                                else "HEVC salvo; não foi possível remover o H.264 original"
+                                            )
+                                        }
+                                        converted
+                                    } else {
+                                        withContext(Dispatchers.Main) { showToast("Conversão HEVC falhou; mantido H.264") }
+                                        null
+                                    }
+                                } else null
+                                val display = finalUri ?: uri
+                                val thumb = MediaStoreHelper.loadVideoThumbnail(getApplication(), display, 180)
+                                withContext(Dispatchers.Main) {
+                                    _state.update {
+                                        it.copy(
+                                            lastThumbUri = display,
+                                            lastThumbBitmap = thumb ?: it.lastThumbBitmap,
+                                            lastThumbIsVideo = true
+                                        )
+                                    }
                                 }
-                            } else null
-                            val display = finalUri ?: uri
-                            val thumb = MediaStoreHelper.loadVideoThumbnail(getApplication(), display, 180)
-                            withContext(Dispatchers.Main) {
-                                _state.update {
-                                    it.copy(
-                                        lastThumbUri = display,
-                                        lastThumbBitmap = thumb ?: it.lastThumbBitmap,
-                                        lastThumbIsVideo = true
-                                    )
+                            } finally {
+                                if (useHevc) {
+                                    _state.update { it.copy(isHevcEncoding = false) }
                                 }
                             }
                         }

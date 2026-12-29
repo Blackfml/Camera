@@ -88,6 +88,24 @@ private object GalleryFavoritesStore {
         prefs.edit().putStringSet(KEY, keys).apply()
         return added
     }
+
+    fun addAll(context: Context, keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val stored = prefs.getStringSet(KEY, emptySet())?.toMutableSet() ?: mutableSetOf()
+        val merged = stored + keys
+        prefs.edit().putStringSet(KEY, merged).apply()
+    }
+
+    fun isLegacyMigrated(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("legacy_fav_migrated", false)
+
+    fun markLegacyMigrated(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("legacy_fav_migrated", true)
+            .apply()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -99,16 +117,26 @@ fun GalleryScreen(viewModel: CameraViewModel) {
     var reload by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var pendingDelete by remember { mutableStateOf<GalleryItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<GalleryItem?>(null) }
     val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) reload++
+        val target = deleteTarget
+        deleteTarget = null
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            if (target != null) {
+                allItems = allItems.filterNot { it.key == target.key }
+            }
+            reload++
+        }
     }
 
     fun performDelete(item: GalleryItem) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching {
+                deleteTarget = item
                 val op = MediaStore.createDeleteRequest(context.contentResolver, listOf(item.uri))
                 deleteLauncher.launch(IntentSenderRequest.Builder(op.intentSender).build())
             }.onFailure {
+                deleteTarget = null
                 Toast.makeText(context, "Não foi possível excluir este item", Toast.LENGTH_SHORT).show()
             }
         } else {
@@ -124,22 +152,28 @@ fun GalleryScreen(viewModel: CameraViewModel) {
 
     LaunchedEffect(reload) {
         loading = true
-        allItems = withContext(Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
             val list = mutableListOf<GalleryItem>()
-            val favoriteKeys = GalleryFavoritesStore.load(context)
-            val projection = arrayOf(
-                MediaStore.Files.FileColumns._ID,
-                MediaStore.Files.FileColumns.MEDIA_TYPE,
-                MediaStore.Images.Media.DESCRIPTION,
-                MediaStore.MediaColumns.WIDTH,
-                MediaStore.MediaColumns.HEIGHT
-            )
+            val favoriteKeys = GalleryFavoritesStore.load(context).toMutableSet()
+            val migrateLegacy = !GalleryFavoritesStore.isLegacyMigrated(context)
+            val legacyFavorites = mutableSetOf<String>()
+            val hasDescColumn = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            val projection = buildList {
+                add(MediaStore.Files.FileColumns._ID)
+                add(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                if (hasDescColumn) add(MediaStore.Images.Media.DESCRIPTION)
+                add(MediaStore.MediaColumns.WIDTH)
+                add(MediaStore.MediaColumns.HEIGHT)
+            }.toTypedArray()
+            val descIndex = if (hasDescColumn) 2 else -1
+            val widthIndex = if (hasDescColumn) 3 else 2
+            val heightIndex = if (hasDescColumn) 4 else 3
             val args = mutableListOf(
                 MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
                 MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
             )
             val selection = StringBuilder("${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?,?)")
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 selection.append(" AND (${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?)")
                 args += "Pictures/camera%"
                 args += "Movies/camera%"
@@ -159,24 +193,32 @@ fun GalleryScreen(viewModel: CameraViewModel) {
                     while (c.moveToNext() && list.size < 300) {
                         val id = c.getLong(0)
                         val type = c.getInt(1)
-                        val desc = c.getString(2).orEmpty()
+                        val desc = if (descIndex >= 0) c.getString(descIndex).orEmpty() else ""
                         val isVideo = type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
                         val uri = if (isVideo) ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                         else ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                         val key = "${if (isVideo) "video" else "image"}:$id"
-                        val fav = desc.contains("fav:1") || key in favoriteKeys
+                        val legacyFavorite = migrateLegacy && desc.contains("fav:1")
+                        if (legacyFavorite) legacyFavorites += key
+                        val fav = key in favoriteKeys || legacyFavorite
                         val parts = desc.split("|").map { it.trim() }
                         val presetLabel = parts.getOrNull(1)?.takeIf { it.isNotBlank() && it != "camera" }
                         val score = Regex("score:(\\d+)").find(desc)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                        val w = c.getInt(3)
-                        val h = c.getInt(4)
+                        val w = c.getInt(widthIndex)
+                        val h = c.getInt(heightIndex)
                         val resolution = if (w > 0 && h > 0) br.com.camera.app.processing.MediaStoreHelper.resolutionLabel(w, h) else ""
                         list += GalleryItem(id, uri, isVideo, desc, fav, key, presetLabel, score, resolution)
                     }
                 }
             }
+            if (migrateLegacy) {
+                if (legacyFavorites.isNotEmpty()) GalleryFavoritesStore.addAll(context, legacyFavorites)
+                GalleryFavoritesStore.markLegacyMigrated(context)
+            }
             list
         }
+        allItems = loaded
+        pendingDelete = pendingDelete?.takeIf { pending -> loaded.any { it.key == pending.key } }
         loading = false
     }
 
@@ -282,12 +324,27 @@ private fun GalleryCell(
     onToggleFavorite: () -> Unit
 ) {
     val context = LocalContext.current
-    val bmp by produceState<android.graphics.Bitmap?>(null, item.uri) {
-        value = withContext(Dispatchers.IO) {
+    val bmp by produceState<android.graphics.Bitmap?>(null, item.uri, item.isVideo) {
+        val loaded = withContext(Dispatchers.IO) {
             runCatching {
-                if (android.os.Build.VERSION.SDK_INT >= 29) context.contentResolver.loadThumbnail(item.uri, android.util.Size(320, 320), null)
-                else MediaStore.Images.Media.getBitmap(context.contentResolver, item.uri).let { b -> android.graphics.Bitmap.createScaledBitmap(b, 320, 320, true) }
+                if (Build.VERSION.SDK_INT >= 29) {
+                    context.contentResolver.loadThumbnail(item.uri, android.util.Size(320, 320), null)
+                } else if (item.isVideo) {
+                    br.com.camera.app.processing.MediaStoreHelper.loadVideoThumbnail(context, item.uri, 320)
+                } else {
+                    br.com.camera.app.processing.MediaStoreHelper.loadSampledBitmap(context, item.uri, maxDim = 320)
+                }
+            }.getOrNull() ?: runCatching {
+                if (item.isVideo) {
+                    br.com.camera.app.processing.MediaStoreHelper.loadVideoThumbnail(context, item.uri, 320)
+                } else {
+                    br.com.camera.app.processing.MediaStoreHelper.loadSampledBitmap(context, item.uri, maxDim = 320)
+                }
             }.getOrNull()
+        }
+        value = loaded
+        awaitDispose {
+            if (loaded != null && !loaded.isRecycled) loaded.recycle()
         }
     }
     Column(

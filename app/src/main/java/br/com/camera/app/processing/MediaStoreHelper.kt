@@ -1,10 +1,13 @@
 package br.com.camera.app.processing
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -214,70 +217,81 @@ object MediaStoreHelper {
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
             else -> return bitmap
         }
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 
-    /**
-     * Overwrites an existing MediaStore image in place (used by Studio auto-save so edits
-     * never spam the gallery with duplicate copies).
-     */
-    fun overwriteJpegInGallery(
-        context: Context,
-        uri: Uri,
-        bitmap: Bitmap,
-        quality: Int = 98,
-        exifSourcePath: String? = null,
-        description: String? = null
-    ): Boolean {
-        val tempFile = File.createTempFile("overwrite_", ".jpg", context.cacheDir)
-        var backupFile: File? = null
+    fun loadFullBitmapFromFile(path: String): Bitmap? {
         return runCatching {
-            FileOutputStream(tempFile).use { out ->
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(85, 100), out)) {
-                    error("Falha ao comprimir JPEG")
-                }
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            if (tempFile.length() <= 0L) error("JPEG temporário vazio")
-            val backup = exportUriToTemp(context, uri)
-                ?: error("Não foi possível fazer backup da imagem original")
-            backupFile = backup
-            val hasExplicitSource = !exifSourcePath.isNullOrBlank() && File(exifSourcePath).exists()
-            val metadataSource = if (hasExplicitSource) exifSourcePath!! else backup.absolutePath
-            val desc = description ?: "camera"
-            ImageEnhancer.copyExif(metadataSource, tempFile.absolutePath, desc)
-            if (tempFile.length() <= 0L) error("JPEG temporário vazio")
-            val output = context.contentResolver.openOutputStream(uri, "wt")
-                ?: error("openOutputStream retornou null")
-            try {
-                output.use { out ->
-                    FileInputStream(tempFile).use { input -> input.copyTo(out) }
-                }
-            } catch (t: Throwable) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                        FileInputStream(backup).use { input -> input.copyTo(out) }
-                    } ?: error("openOutputStream retornou null ao restaurar")
-                }
-                throw t
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching {
-                    context.contentResolver.update(
-                        uri,
-                        ContentValues().apply { put(MediaStore.Images.Media.DESCRIPTION, desc) },
-                        null,
-                        null
-                    )
-                }
-            }
-            true
-        }.getOrDefault(false).also {
-            tempFile.delete()
-            backupFile?.delete()
-        }
+            val raw = BitmapFactory.decodeFile(path, opts) ?: return null
+            val oriented = ImageEnhancer.applyExifOrientation(raw, path)
+            if (oriented !== raw) raw.recycle()
+            oriented
+        }.getOrNull()
     }
+
+    fun loadFullBitmap(context: Context, uri: Uri): Bitmap? {
+        return runCatching {
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val raw = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            } ?: return null
+            val orientation = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    ExifInterface(input).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                } ?: ExifInterface.ORIENTATION_NORMAL
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            val oriented = applyOrientation(raw, orientation)
+            if (oriented !== raw) raw.recycle()
+            oriented
+        }.getOrNull()
+    }
+
+    fun writeSnapshotMetadata(
+        context: Context,
+        file: File,
+        description: String,
+        includeLocation: Boolean
+    ): Boolean = runCatching {
+        val exif = ExifInterface(file.absolutePath)
+        val stamp = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date())
+        exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, description)
+        exif.setAttribute(ExifInterface.TAG_DATETIME, stamp)
+        exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, stamp)
+        exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
+        exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+        exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
+        exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+        exif.saveAttributes()
+        if (includeLocation &&
+            context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        ) {
+            val lm = context.getSystemService(LocationManager::class.java)
+            val loc = runCatching {
+                lm?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                    ?: lm?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+            }.getOrNull()
+            if (loc != null) GpsExifWriter.write(file, loc.latitude, loc.longitude)
+        }
+        true
+    }.getOrDefault(false)
 
     fun loadSampledBitmapFromFile(path: String, maxDim: Int = 1920): Bitmap? {
         return runCatching {
@@ -322,17 +336,30 @@ object MediaStoreHelper {
     }
 
     fun loadVideoThumbnail(context: Context, uri: Uri, maxDim: Int = 180): Bitmap? {
-        return runCatching {
+        val thumbnail = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 context.contentResolver.loadThumbnail(uri, android.util.Size(maxDim, maxDim), null)
-            } else {
-                val retriever = android.media.MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(context, uri)
-                    retriever.getFrameAtTime(0L)
-                } finally {
-                    runCatching { retriever.release() }
-                }
+            } else null
+        }.getOrNull()
+        if (thumbnail != null) return thumbnail
+        return runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                val raw = retriever.getFrameAtTime(0L) ?: return null
+                if (maxOf(raw.width, raw.height) > maxDim) {
+                    val scale = maxDim.toFloat() / maxOf(raw.width, raw.height)
+                    val scaled = Bitmap.createScaledBitmap(
+                        raw,
+                        (raw.width * scale).toInt().coerceAtLeast(1),
+                        (raw.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    )
+                    if (scaled !== raw) raw.recycle()
+                    scaled
+                } else raw
+            } finally {
+                runCatching { retriever.release() }
             }
         }.getOrNull()
     }

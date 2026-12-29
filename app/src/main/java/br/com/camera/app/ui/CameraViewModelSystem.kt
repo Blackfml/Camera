@@ -75,7 +75,8 @@ internal fun surfaceRotationForOrientationDegrees(degrees: Int): Int = when (nor
                 if (voiceListener == null) voiceListener = VoiceCommandListener(getApplication()) { cmd ->
                     val cur = _state.value
                     if (cur.screen != AppScreen.CAMERA || !cur.isCameraReady || cur.isCapturing ||
-                        cur.isTimelapseEncoding || (cur.isRecording && !cur.isTimelapseActive)
+                        cur.isTimelapseEncoding || cur.isHevcEncoding ||
+                        (cur.isRecording && !cur.isTimelapseActive)
                     ) return@VoiceCommandListener
                     when (cmd) {
                         "photo" -> when {
@@ -106,7 +107,8 @@ internal fun surfaceRotationForOrientationDegrees(degrees: Int): Int = when (nor
                 // ocupa o microfone e as palmas ficam desativadas para evitar conflito.
                 if (clapDetector == null) clapDetector = HandsFreeClapDetector(getApplication(), viewModelScope) {
                     val s = _state.value
-                    if (s.screen == AppScreen.CAMERA && s.isCameraReady && !s.isCapturing && !s.isTimelapseEncoding &&
+                    if (s.screen == AppScreen.CAMERA && s.isCameraReady && !s.isCapturing &&
+                        !s.isTimelapseEncoding && !s.isHevcEncoding &&
                         s.countdownRemaining == 0 &&
                         (!s.isRecording || (s.isTimelapseActive && !s.isRecordingPaused))
                     ) {

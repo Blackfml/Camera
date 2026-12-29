@@ -72,6 +72,8 @@ import br.com.camera.app.processing.CubeLutParser
 import br.com.camera.app.processing.CubeLutProcessor
 import br.com.camera.app.processing.ColorProfileApplier
 import br.com.camera.app.processing.StudioInspector
+import br.com.camera.app.processing.StudioExportPolicy
+import br.com.camera.app.processing.StudioExportSource
 import br.com.camera.app.processing.RgbHistogram
 import br.com.camera.app.processing.HandsFreeClapDetector
 import br.com.camera.app.processing.VoiceCommandListener
@@ -185,7 +187,6 @@ import kotlin.math.roundToInt
 
     internal fun CameraViewModel.openStudioFromRaw(rawPath: String, processedUri: Uri, recipeUsed: EnhancementRecipe, presetUsed: PhotoPreset?) {
         studioRenderJob?.cancel()
-        studioAutoSaveJob?.cancel()
         val knownFaceCount = _state.value.let { st ->
             if (st.studioSourceUri == processedUri) st.studioFaceCount else 0
         }
@@ -197,7 +198,6 @@ import kotlin.math.roundToInt
                 screen = AppScreen.STUDIO,
                 isStudioWorking = true,
                 studioSavedFeedback = null,
-                studioAutoSaveUri = processedUri,
                 studioOriginalPath = rawPath,
                 studioVariations = emptyList(),
                 studioVariationThumbs = emptyMap(),
@@ -239,7 +239,6 @@ import kotlin.math.roundToInt
                         studioVariationThumbs = variationThumbs,
                         studioSourceUri = processedUri,
                         studioOriginalPath = rawPath,
-                        studioAutoSaveUri = processedUri,
                         studioSceneLabel = analysis.scene.label,
                         studioScore = evaluation.score,
                         studioBeforeScore = evaluation.score,
@@ -255,11 +254,10 @@ import kotlin.math.roundToInt
 
     internal fun CameraViewModel.openStudioForUri(uri: Uri) {
         studioRenderJob?.cancel()
-        studioAutoSaveJob?.cancel()
         val ctx = getApplication<Application>()
         val initial = _state.value
         val memoryFx = when {
-            initial.studioSourceUri == uri || initial.studioAutoSaveUri == uri -> initial.studioRecipe.portraitFx
+            initial.studioSourceUri == uri -> initial.studioRecipe.portraitFx
             lastOriginalForUri == uri -> lastCaptureRecipe?.portraitFx ?: 0
             else -> 0
         }
@@ -275,7 +273,6 @@ import kotlin.math.roundToInt
                 studioAutoBaseRecipe = null,
                 studioAutoIntensity = 0f,
                 studioWbPicking = false,
-                studioAutoSaveUri = null,
                 studioOriginalPath = null,
                 studioFaceCount = 0,
                 studioVariations = emptyList(),
@@ -325,7 +322,6 @@ import kotlin.math.roundToInt
                         studioVariations = variations,
                         studioVariationThumbs = variationThumbs,
                         studioSourceUri = uri,
-                        studioAutoSaveUri = null,
                         studioOriginalPath = null,
                         studioSceneLabel = analysis.scene.label,
                         studioScore = evaluation.score,
@@ -851,16 +847,29 @@ import kotlin.math.roundToInt
         val ctx = getApplication<Application>()
         val originalPath = cur.studioOriginalPath
         val stateOriginal = cur.studioOriginalBitmap
-        val fullSource = when {
-            originalPath != null && File(originalPath).exists() ->
-                MediaStoreHelper.loadSampledBitmapFromFile(originalPath, maxDim = 4096)
-            cur.studioOriginalPath == null && cur.studioSourceUri != null ->
-                MediaStoreHelper.loadSampledBitmap(ctx, cur.studioSourceUri, maxDim = 4096)
-            stateOriginal != null -> stateOriginal
-            cur.studioSourceUri != null ->
-                MediaStoreHelper.loadSampledBitmap(ctx, cur.studioSourceUri, maxDim = 4096)
-            else -> null
-        } ?: return@withContext null
+        val candidates = StudioExportPolicy.candidates(
+            hasOriginalFile = originalPath != null && File(originalPath).exists(),
+            hasSourceUri = cur.studioSourceUri != null,
+            hasPreviewBitmap = stateOriginal != null
+        )
+        var fullSource: Bitmap? = null
+        for (source in candidates) {
+            if (!StudioExportPolicy.isFullResolutionSource(source)) continue
+            fullSource = when (source) {
+                StudioExportSource.FULL_FILE -> MediaStoreHelper.loadFullBitmapFromFile(originalPath!!)
+                StudioExportSource.FULL_URI -> MediaStoreHelper.loadFullBitmap(ctx, cur.studioSourceUri!!)
+                StudioExportSource.PREVIEW_BITMAP -> null
+            }
+            if (fullSource != null) break
+        }
+        var usedPreviewFallback = false
+        if (fullSource == null && stateOriginal != null &&
+            candidates.any { !StudioExportPolicy.isFullResolutionSource(it) }
+        ) {
+            fullSource = stateOriginal
+            usedPreviewFallback = candidates.any { StudioExportPolicy.isFullResolutionSource(it) }
+        }
+        val source = fullSource ?: return@withContext null
         val owned = mutableListOf<Bitmap>()
         fun track(b: Bitmap): Bitmap {
             if (b !== stateOriginal) owned.add(b)
@@ -870,7 +879,7 @@ import kotlin.math.roundToInt
             owned.forEach { if (it !== keep && it !== stateOriginal && !it.isRecycled) it.recycle() }
         }
         try {
-            var current = track(fullSource)
+            var current = track(source)
             val spec = GeometrySpec(
                 cropRatio = ratioOverride ?: cur.studioCropRatio,
                 quarterTurns = cur.studioQuarterTurns,
@@ -907,6 +916,11 @@ import kotlin.math.roundToInt
                 current = track(current.copy(Bitmap.Config.ARGB_8888, true))
             }
             cleanup(current)
+            if (usedPreviewFallback) {
+                withContext(Dispatchers.Main) {
+                    showToast("Memória insuficiente para exportar em resolução cheia; usando pré-visualização")
+                }
+            }
             current
         } catch (_: Throwable) {
             cleanup(null)
@@ -920,171 +934,100 @@ import kotlin.math.roundToInt
         studioRenderJob = viewModelScope.launch(Dispatchers.IO) {
             delay(35L) // small debounce for buttery smooth sliders on Helio G99
             val snap = _state.value
-            val needsGeometry = snap.studioMirror || abs(snap.studioKeystone) > 0.001f ||
-                snap.studioCropRatio != null || snap.studioQuarterTurns != 0 ||
-                abs(snap.studioStraightenDegrees) > 0.01f
-            val src = if (needsGeometry) {
-                runCatching {
-                    GeometryEditor.apply(
-                        orig,
-                        GeometrySpec(
-                            quarterTurns = snap.studioQuarterTurns,
-                            flipHorizontal = snap.studioMirror,
-                            verticalKeystone = snap.studioKeystone,
-                            cropRatio = snap.studioCropRatio,
-                            rotationDegrees = snap.studioStraightenDegrees
+            var rendered: Bitmap? = null
+            var delivered = false
+            try {
+                val needsGeometry = snap.studioMirror || abs(snap.studioKeystone) > 0.001f ||
+                    snap.studioCropRatio != null || snap.studioQuarterTurns != 0 ||
+                    abs(snap.studioStraightenDegrees) > 0.01f
+                val src = if (needsGeometry) {
+                    runCatching {
+                        GeometryEditor.apply(
+                            orig,
+                            GeometrySpec(
+                                quarterTurns = snap.studioQuarterTurns,
+                                flipHorizontal = snap.studioMirror,
+                                verticalKeystone = snap.studioKeystone,
+                                cropRatio = snap.studioCropRatio,
+                                rotationDegrees = snap.studioStraightenDegrees
+                            )
                         )
-                    )
-                }.getOrDefault(orig)
-            } else {
-                orig
-            }
-            var rendered = try {
-                ImageEnhancer.applyRecipe(
-                    source = src,
-                    recipe = recipe,
-                    faceCount = snap.studioFaceCount,
-                    onPortraitFallback = {
-                        val now = System.currentTimeMillis()
-                        if (now - lastPortraitWarnMs > 8000L) {
-                            lastPortraitWarnMs = now
-                            showToast("Sem rosto detectado — desfoque de retrato não aplicado")
+                    }.getOrDefault(orig)
+                } else {
+                    orig
+                }
+                rendered = try {
+                    ImageEnhancer.applyRecipe(
+                        source = src,
+                        recipe = recipe,
+                        faceCount = snap.studioFaceCount,
+                        onPortraitFallback = {
+                            val now = System.currentTimeMillis()
+                            if (now - lastPortraitWarnMs > 8000L) {
+                                lastPortraitWarnMs = now
+                                showToast("Sem rosto detectado — desfoque de retrato não aplicado")
+                            }
                         }
-                    }
-                )
-            } finally {
-                if (src !== orig && !src.isRecycled) src.recycle()
-            }
-            studioLut?.let { lut ->
-                val withLut = runCatching { CubeLutProcessor.apply(rendered, lut) }.getOrNull()
-                if (withLut != null) { if (withLut !== rendered) rendered.recycle(); rendered = withLut }
-            }
-            val liveScore = runCatching {
-                val maxDim = maxOf(rendered.width, rendered.height)
-                val sample = if (maxDim > 640) {
-                    val scale = 640f / maxDim
-                    Bitmap.createScaledBitmap(
-                        rendered,
-                        (rendered.width * scale).roundToInt().coerceAtLeast(1),
-                        (rendered.height * scale).roundToInt().coerceAtLeast(1),
-                        true
                     )
-                } else rendered
-                try {
-                    PhotoEvaluator.evaluate(sample).score
                 } finally {
-                    if (sample !== rendered) sample.recycle()
+                    if (src !== orig && !src.isRecycled) src.recycle()
                 }
-            }.getOrNull()
-            val hist = runCatching { StudioInspector.histogram(rendered) }.getOrNull()
-            val exifSummary = if (_state.value.studioExif.isEmpty()) {
-                StudioInspector.exifSummary(snap.studioOriginalPath)
-            } else {
-                null
-            }
-            withContext(Dispatchers.Main) {
-                _state.update {
-                    it.copy(
-                        studioEditedBitmap = rendered,
-                        studioLiveScore = liveScore ?: it.studioBeforeScore,
-                        studioHistogram = hist,
-                        studioExif = if (it.studioExif.isEmpty()) exifSummary.orEmpty() else it.studioExif
-                    )
+                studioLut?.let { lut ->
+                    val withLut = runCatching { CubeLutProcessor.apply(rendered!!, lut) }.getOrNull()
+                    if (withLut != null) {
+                        if (withLut !== rendered) rendered!!.recycle()
+                        rendered = withLut
+                    }
                 }
-                scheduleStudioAutoSave()
-            }
-        }
-    }
-
-    /**
-     * Debounced auto-save: after the user stops adjusting, the edited photo is written
-     * automatically to the gallery (overwriting the capture's own file when available,
-     * or updating the single auto-saved "IA" file on later edits).
-     */
-    internal fun CameraViewModel.scheduleStudioAutoSave() {
-        studioAutoSaveJob?.cancel()
-        studioAutoSaveJob = viewModelScope.launch {
-            delay(2500L)
-            performStudioAutoSave()
-        }
-    }
-
-    internal suspend fun CameraViewModel.performStudioAutoSave() {
-        val cur = _state.value
-        val targetUri = cur.studioAutoSaveUri
-        val hasGeometry = cur.studioMirror || abs(cur.studioKeystone) > 0.001f ||
-            cur.studioCropRatio != null || cur.studioQuarterTurns != 0 ||
-            abs(cur.studioStraightenDegrees) > 0.01f
-        val hasLut = studioLut != null
-        if (cur.studioRecipe == EnhancementRecipe() && !hasGeometry && !hasLut && targetUri == null) return
-        val ctx = getApplication<Application>()
-        val metaScene = cur.studioSceneLabel.ifBlank { "Cena" }
-        val metaStyle = cur.studioPreset?.label ?: "Personalizado"
-        val metaScore = cur.studioEvaluation?.score ?: cur.studioScore
-        val metaDescription = MediaStoreHelper.withPortraitFxMarker(
-            "camera | $metaStyle | $metaScene | score:$metaScore",
-            cur.studioRecipe.portraitFx
-        )
-        val originalPath = cur.studioOriginalPath
-
-        val result = withContext(Dispatchers.IO) {
-            studioSaveMutex.withLock {
-                runCatching {
-                    val processed = renderStudioExport() ?: return@runCatching null
+                val named = runCatching {
+                    ColorProfileApplier.apply(rendered!!, snap.settings.colorProfile)
+                }.getOrNull()
+                if (named != null && named !== rendered) {
+                    rendered!!.recycle()
+                    rendered = named
+                }
+                val finalBitmap = rendered ?: return@launch
+                val liveScore = runCatching {
+                    val maxDim = maxOf(finalBitmap.width, finalBitmap.height)
+                    val sample = if (maxDim > 640) {
+                        val scale = 640f / maxDim
+                        Bitmap.createScaledBitmap(
+                            finalBitmap,
+                            (finalBitmap.width * scale).roundToInt().coerceAtLeast(1),
+                            (finalBitmap.height * scale).roundToInt().coerceAtLeast(1),
+                            true
+                        )
+                    } else finalBitmap
                     try {
-                        val savedUri: Uri? = if (targetUri != null) {
-                            if (MediaStoreHelper.overwriteJpegInGallery(
-                                    context = ctx,
-                                    uri = targetUri,
-                                    bitmap = processed,
-                                    quality = cur.settings.jpegQuality,
-                                    exifSourcePath = originalPath,
-                                    description = metaDescription
-                                )
-                            ) targetUri else null
-                        } else {
-                            MediaStoreHelper.saveBitmapToGallery(
-                                context = ctx,
-                                bitmap = processed,
-                                displayName = MediaStoreHelper.generateFileName("IA"),
-                                quality = cur.settings.jpegQuality,
-                                exifSourcePath = originalPath,
-                                exifSourceUri = cur.studioSourceUri,
-                                description = metaDescription
-                            )
-                        }
-                        val thumb = if (savedUri != null) {
-                            Bitmap.createScaledBitmap(
-                                processed,
-                                180,
-                                ((processed.height * 180f) / processed.width.coerceAtLeast(1)).roundToInt().coerceAtLeast(1),
-                                true
-                            )
-                        } else null
-                        savedUri to thumb
+                        PhotoEvaluator.evaluate(sample).score
                     } finally {
-                        processed.recycle()
+                        if (sample !== finalBitmap) sample.recycle()
                     }
                 }.getOrNull()
+                val hist = runCatching { StudioInspector.histogram(finalBitmap) }.getOrNull()
+                val exifSummary = if (_state.value.studioExif.isEmpty()) {
+                    StudioInspector.exifSummary(snap.studioOriginalPath)
+                } else {
+                    null
+                }
+                withContext(Dispatchers.Main) {
+                    _state.update {
+                        it.copy(
+                            studioEditedBitmap = finalBitmap,
+                            studioLiveScore = liveScore ?: it.studioBeforeScore,
+                            studioHistogram = hist,
+                            studioExif = if (it.studioExif.isEmpty()) exifSummary.orEmpty() else it.studioExif
+                        )
+                    }
+                    delivered = true
+                }
+            } finally {
+                if (!delivered) rendered?.takeIf { !it.isRecycled }?.recycle()
             }
-        }
-        val savedUri = result?.first ?: return
-        if (lastOriginalForUri == savedUri) {
-            lastCaptureRecipe = _state.value.studioRecipe
-        }
-        _state.update {
-            it.copy(
-                studioAutoSaveUri = savedUri,
-                lastThumbUri = savedUri,
-                lastThumbBitmap = result.second ?: it.lastThumbBitmap,
-                lastThumbIsVideo = false,
-                studioSavedFeedback = "Salvo automaticamente em Pictures/camera"
-            )
         }
     }
 
     internal fun CameraViewModel.saveStudioPhoto() {
-        studioAutoSaveJob?.cancel()
         val cur = _state.value
         val uri = cur.studioSourceUri
         val rawPath = cur.studioOriginalPath

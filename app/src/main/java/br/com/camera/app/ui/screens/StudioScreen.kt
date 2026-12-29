@@ -889,7 +889,7 @@ fun StudioScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = state.studioSavedFeedback ?: "Salvo automaticamente em Pictures/camera",
+                    text = state.studioSavedFeedback ?: "Edições não são salvas automaticamente",
                     color = if (state.studioSavedFeedback != null) CameraColors.Emerald else CameraColors.TextSecondary,
                     fontSize = 10.sp,
                     maxLines = 2,

@@ -50,7 +50,8 @@ import kotlinx.coroutines.launch
             isTimelapseActive = cur.isTimelapseActive,
             isTimelapseEncoding = cur.isTimelapseEncoding,
             isCapturing = cur.isCapturing,
-            hasPendingCaptures = cur.pendingCaptures > 0
+            hasPendingCaptures = cur.pendingCaptures > 0,
+            isHevcEncoding = cur.isHevcEncoding
         )) {
             VideoShortcutBlock.NO_CAMERA_PERMISSION -> {
                 showToast("Permita o acesso à câmera para abrir o modo vídeo")
@@ -62,6 +63,10 @@ import kotlinx.coroutines.launch
             }
             VideoShortcutBlock.RECORDING -> {
                 showToast("Pare a gravação antes de abrir o modo vídeo")
+                return
+            }
+            VideoShortcutBlock.HEVC_ENCODING -> {
+                showToast("Aguarde o processamento terminar")
                 return
             }
             VideoShortcutBlock.CAPTURING -> {

@@ -300,7 +300,8 @@ class MainActivity : ComponentActivity() {
                     isTimelapseEncoding = st.isTimelapseEncoding,
                     isCapturing = st.isCapturing,
                     countdownRemaining = st.countdownRemaining,
-                    onboardingVisible = onboardingVisible
+                    onboardingVisible = onboardingVisible,
+                    isHevcEncoding = st.isHevcEncoding
                 )
             ) {
                 if (event.repeatCount == 0) viewModel.onShutterClicked()
