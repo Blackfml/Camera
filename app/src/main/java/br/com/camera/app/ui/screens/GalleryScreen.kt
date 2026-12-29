@@ -12,11 +12,14 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -46,6 +49,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import br.com.camera.app.ui.CameraViewModel
+import br.com.camera.app.ui.components.glow
+import br.com.camera.app.ui.components.pressScale
 import br.com.camera.app.ui.theme.CameraColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -246,9 +251,28 @@ fun GalleryScreen(viewModel: CameraViewModel) {
         ) {
             GalleryFilter.values().forEach { f ->
                 val selected = f == filter
-                Box(Modifier.clip(RoundedCornerShape(50)).background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
-                    .clickable { filter = f }.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                    Text(f.label, color = if (selected) Color.Black else CameraColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                val press = remember(f) { MutableInteractionSource() }
+                val background by animateColorAsState(
+                    targetValue = if (selected) CameraColors.Amber else CameraColors.SurfaceElevated,
+                    label = "filterBackground"
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) Color.Black else CameraColors.TextSecondary,
+                    label = "filterText"
+                )
+                Box(
+                    Modifier
+                        .pressScale(press)
+                        .glow(CameraColors.Amber, spread = 5.dp, alpha = if (selected) 0.3f else 0f)
+                        .clip(RoundedCornerShape(50))
+                        .background(background)
+                        .clickable(
+                            interactionSource = press,
+                            indication = LocalIndication.current
+                        ) { filter = f }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(f.label, color = textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -267,7 +291,16 @@ fun GalleryScreen(viewModel: CameraViewModel) {
                 Spacer(Modifier.height(6.dp))
                 Text("Suas fotos e vídeos aparecerão aqui. Capture algo novo ou troque o filtro acima.", color = CameraColors.TextSecondary, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 Spacer(Modifier.height(18.dp))
-                Button(onClick = viewModel::openCameraScreen, colors = ButtonDefaults.buttonColors(containerColor = CameraColors.Amber, contentColor = Color(0xFF140D00)), shape = RoundedCornerShape(12.dp)) {
+                val emptyPress = remember { MutableInteractionSource() }
+                Button(
+                    onClick = viewModel::openCameraScreen,
+                    colors = ButtonDefaults.buttonColors(containerColor = CameraColors.Amber, contentColor = Color(0xFF140D00)),
+                    shape = RoundedCornerShape(12.dp),
+                    interactionSource = emptyPress,
+                    modifier = Modifier
+                        .glow(CameraColors.Amber, spread = 12.dp, alpha = 0.25f)
+                        .pressScale(emptyPress)
+                ) {
                     Text("Abrir Câmera", fontWeight = FontWeight.Bold)
                 }
             }

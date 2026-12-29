@@ -6,11 +6,19 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -108,6 +116,8 @@ import br.com.camera.app.model.PhotoPreset
 import br.com.camera.app.model.StudioVariation
 import br.com.camera.app.ui.CameraUiState
 import br.com.camera.app.ui.CameraViewModel
+import br.com.camera.app.ui.components.glow
+import br.com.camera.app.ui.components.pressScale
 import br.com.camera.app.ui.theme.CameraColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -494,6 +504,7 @@ fun StudioScreen(
                         }
                         Spacer(Modifier.width(2.dp))
                         val autoAiActive = state.studioPreset == PhotoPreset.AUTO_AI
+                        val autoAiPress = remember { MutableInteractionSource() }
                         Button(
                             onClick = viewModel::applyStudioAutoEnhance,
                             colors = ButtonDefaults.buttonColors(
@@ -502,7 +513,15 @@ fun StudioScreen(
                             ),
                             shape = RoundedCornerShape(9.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.height(30.dp)
+                            interactionSource = autoAiPress,
+                            modifier = Modifier
+                                .height(30.dp)
+                                .glow(
+                                    if (autoAiActive) CameraColors.Emerald else CameraColors.Amber,
+                                    spread = 10.dp,
+                                    alpha = 0.25f
+                                )
+                                .pressScale(autoAiPress)
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(4.dp))
@@ -549,7 +568,11 @@ fun StudioScreen(
                 }
             }
 
-            if (showInfo) {
+            AnimatedVisibility(
+                visible = showInfo,
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.97f),
+                exit = fadeOut(tween(120))
+            ) {
                 StudioInfoPanel(state = state, onClose = { showInfo = false })
             }
 
@@ -562,23 +585,41 @@ fun StudioScreen(
             ) {
                 StudioTab.entries.forEach { tab ->
                     val selected = activeTab == tab
+                    val press = remember(tab) { MutableInteractionSource() }
+                    val background by animateColorAsState(
+                        targetValue = if (selected) CameraColors.SurfaceElevated else Color.Transparent,
+                        label = "studioTabBackground"
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (selected) CameraColors.Amber else Color.Transparent,
+                        label = "studioTabBorder"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (selected) CameraColors.Amber else CameraColors.TextSecondary,
+                        label = "studioTabText"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .pressScale(press)
+                            .glow(CameraColors.Amber, spread = 4.dp, alpha = if (selected) 0.22f else 0f)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) CameraColors.SurfaceElevated else Color.Transparent)
+                            .background(background)
                             .border(
                                 0.7.dp,
-                                if (selected) CameraColors.Amber else Color.Transparent,
+                                borderColor,
                                 RoundedCornerShape(9.dp)
                             )
-                            .clickable { activeTab = tab }
+                            .clickable(
+                                interactionSource = press,
+                                indication = LocalIndication.current
+                            ) { activeTab = tab }
                             .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = tab.label,
-                            color = if (selected) CameraColors.Amber else CameraColors.TextSecondary,
+                            color = textColor,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                         )
@@ -896,6 +937,7 @@ fun StudioScreen(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(8.dp))
+                val savePress = remember { MutableInteractionSource() }
                 Button(
                     onClick = viewModel::saveStudioPhoto,
                     enabled = !state.isStudioWorking,
@@ -905,7 +947,11 @@ fun StudioScreen(
                     ),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.height(36.dp)
+                    interactionSource = savePress,
+                    modifier = Modifier
+                        .height(36.dp)
+                        .glow(CameraColors.Emerald, spread = 12.dp, alpha = 0.25f)
+                        .pressScale(savePress)
                 ) {
                     Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
@@ -972,13 +1018,20 @@ private fun StudioToolChip(
     selected: Boolean = false,
     onClick: () -> Unit
 ) {
+    val press = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .height(40.dp)
+            .pressScale(press)
+            .glow(CameraColors.Amber, spread = 4.dp, alpha = if (selected) 0.25f else 0f)
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) CameraColors.AmberSoft else CameraColors.SurfaceElevated)
             .border(0.7.dp, if (selected) CameraColors.Amber else CameraColors.GlassBorder, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = press,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1126,12 +1179,18 @@ private fun PresetsTabContent(
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.5.sp
             )
+            val saveRecipePress = remember { MutableInteractionSource() }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
+                    .pressScale(saveRecipePress)
+                    .glow(CameraColors.Amber, spread = 6.dp, alpha = 0.22f)
                     .clip(RoundedCornerShape(8.dp))
                     .background(CameraColors.Amber)
-                    .clickable { viewModel.saveCurrentRecipeAsFavorite() }
+                    .clickable(
+                        interactionSource = saveRecipePress,
+                        indication = LocalIndication.current
+                    ) { viewModel.saveCurrentRecipeAsFavorite() }
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Icon(
@@ -1227,9 +1286,12 @@ private fun AutoVariationCard(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val press = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .width(88.dp)
+            .pressScale(press)
+            .glow(CameraColors.Amber, spread = 5.dp, alpha = if (selected) 0.28f else 0f)
             .clip(RoundedCornerShape(11.dp))
             .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
             .border(
@@ -1237,7 +1299,11 @@ private fun AutoVariationCard(
                 if (selected) CameraColors.Amber else CameraColors.GlassBorder,
                 RoundedCornerShape(11.dp)
             )
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = press,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .padding(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1291,18 +1357,36 @@ private fun StudioChoiceChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val press = remember { MutableInteractionSource() }
+    val background by animateColorAsState(
+        targetValue = if (selected) CameraColors.Amber else CameraColors.SurfaceElevated,
+        label = "studioChipBackground"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+        label = "studioChipBorder"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+        label = "studioChipText"
+    )
     Box(
         modifier = Modifier
+            .pressScale(press)
+            .glow(CameraColors.Amber, spread = 4.dp, alpha = if (selected) 0.25f else 0f)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
-            .border(0.6.dp, if (selected) CameraColors.Amber else CameraColors.GlassBorder, RoundedCornerShape(8.dp))
-            .clickable { onClick() }
+            .background(background)
+            .border(0.6.dp, borderColor, RoundedCornerShape(8.dp))
+            .clickable(
+                interactionSource = press,
+                indication = LocalIndication.current
+            ) { onClick() }
             .height(36.dp)
             .padding(horizontal = 10.dp)
     ) { Box(contentAlignment = Alignment.Center) {
         Text(
             text = label,
-            color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+            color = textColor,
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold
         )
@@ -1355,11 +1439,18 @@ private fun StudioInfoPanel(state: CameraUiState, onClose: () -> Unit) {
 
 @Composable
 private fun StudioActionChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
+            .pressScale(press)
             .clip(RoundedCornerShape(50))
             .background(CameraColors.SurfaceElevated)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                interactionSource = press,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick
+            )
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

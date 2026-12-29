@@ -84,6 +84,13 @@ internal fun autoPresetForMode(mode: CameraMode, currentPreset: PhotoPreset): Ph
     CameraMode.VIDEO -> currentPreset
 }
 
+internal fun motion3DAllowed(
+    isRecording: Boolean,
+    isTimelapseActive: Boolean,
+    isTimelapseEncoding: Boolean,
+    isHevcEncoding: Boolean = false
+): Boolean = !isRecording && !isTimelapseActive && !isTimelapseEncoding && !isHevcEncoding
+
 internal fun canAutoAdjustExposure(
     mode: CameraMode,
     isCapturing: Boolean,

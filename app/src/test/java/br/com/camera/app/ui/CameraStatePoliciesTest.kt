@@ -266,6 +266,14 @@ class CameraStatePoliciesTest {
         assertEquals(PhotoPreset.VIVID_LANDSCAPE, autoPresetForMode(CameraMode.VIDEO, PhotoPreset.VIVID_LANDSCAPE))
     }
 
+    @Test fun motion3DOnlyWhenCameraIsIdle() {
+        assertTrue(motion3DAllowed(isRecording = false, isTimelapseActive = false, isTimelapseEncoding = false))
+        assertFalse(motion3DAllowed(isRecording = true, isTimelapseActive = false, isTimelapseEncoding = false))
+        assertFalse(motion3DAllowed(isRecording = false, isTimelapseActive = true, isTimelapseEncoding = false))
+        assertFalse(motion3DAllowed(isRecording = false, isTimelapseActive = false, isTimelapseEncoding = true))
+        assertFalse(motion3DAllowed(isRecording = false, isTimelapseActive = false, isTimelapseEncoding = false, isHevcEncoding = true))
+    }
+
     @Test fun autoExposureAdjustmentStopsDuringCaptureAndLocks() {
         assertTrue(
             canAutoAdjustExposure(

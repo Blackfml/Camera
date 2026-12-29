@@ -2,9 +2,18 @@ package br.com.camera.app.ui.screens
 
 import br.com.camera.app.ui.*
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +54,8 @@ import br.com.camera.app.model.DeviceDiagnostics
 import br.com.camera.app.model.GridOverlayType
 import br.com.camera.app.ui.theme.CameraColors
 import br.com.camera.app.ui.CameraViewModel
+import br.com.camera.app.ui.components.glow
+import br.com.camera.app.ui.components.pressScale
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.Button
@@ -119,6 +130,12 @@ fun SettingsSheet(
         containerColor = CameraColors.SurfaceDark,
         contentColor = CameraColors.TextPrimary
     ) {
+        val appear = remember { MutableTransitionState(false).apply { targetState = true } }
+        AnimatedVisibility(
+            visibleState = appear,
+            enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.97f),
+            exit = fadeOut(tween(120))
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -142,14 +159,28 @@ fun SettingsSheet(
             ) {
                 sections.forEachIndexed { idx, label ->
                     val sel = section == idx
+                    val press = remember(idx) { MutableInteractionSource() }
+                    val background by animateColorAsState(
+                        targetValue = if (sel) CameraColors.Amber else CameraColors.SurfaceElevated,
+                        label = "settingsSectionBackground"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (sel) Color(0xFF140D00) else CameraColors.TextSecondary,
+                        label = "settingsSectionText"
+                    )
                     Box(
                         modifier = Modifier
+                            .pressScale(press)
+                            .glow(CameraColors.Amber, spread = 4.dp, alpha = if (sel) 0.25f else 0f)
                             .clip(RoundedCornerShape(50))
-                            .background(if (sel) CameraColors.Amber else CameraColors.SurfaceElevated)
-                            .clickable { section = idx }
+                            .background(background)
+                            .clickable(
+                                interactionSource = press,
+                                indication = LocalIndication.current
+                            ) { section = idx }
                             .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
-                        Text(label, color = if (sel) Color(0xFF140D00) else CameraColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(label, color = textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -162,18 +193,32 @@ fun SettingsSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 CaptureAspectRatio.entries.forEach { ar ->
                     val selected = settings.aspectRatio == ar
+                    val press = remember(ar) { MutableInteractionSource() }
+                    val background by animateColorAsState(
+                        targetValue = if (selected) CameraColors.Amber else CameraColors.SurfaceElevated,
+                        label = "aspectBackground"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                        label = "aspectText"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .pressScale(press)
+                            .glow(CameraColors.Amber, spread = 4.dp, alpha = if (selected) 0.25f else 0f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
-                            .clickable { onUpdate(settings.copy(aspectRatio = ar), true) }
+                            .background(background)
+                            .clickable(
+                                interactionSource = press,
+                                indication = LocalIndication.current
+                            ) { onUpdate(settings.copy(aspectRatio = ar), true) }
                             .padding(vertical = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = if (ar == CaptureAspectRatio.RATIO_4_3) "4:3 ★" else ar.label,
-                            color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                            color = textColor,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -189,18 +234,32 @@ fun SettingsSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 listOf(92, 98, 100).forEach { q ->
                     val selected = settings.jpegQuality == q
+                    val press = remember(q) { MutableInteractionSource() }
+                    val background by animateColorAsState(
+                        targetValue = if (selected) CameraColors.Amber else CameraColors.SurfaceElevated,
+                        label = "jpegBackground"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                        label = "jpegText"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .pressScale(press)
+                            .glow(CameraColors.Amber, spread = 4.dp, alpha = if (selected) 0.25f else 0f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
-                            .clickable { onUpdate(settings.copy(jpegQuality = q), true) }
+                            .background(background)
+                            .clickable(
+                                interactionSource = press,
+                                indication = LocalIndication.current
+                            ) { onUpdate(settings.copy(jpegQuality = q), true) }
                             .padding(vertical = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "$q%",
-                            color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                            color = textColor,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -216,16 +275,30 @@ fun SettingsSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 br.com.camera.app.processing.ColorProfile.entries.forEach { prof ->
                     val selected = settings.colorProfile == prof
+                    val press = remember(prof) { MutableInteractionSource() }
+                    val background by animateColorAsState(
+                        targetValue = if (selected) CameraColors.Amber else CameraColors.SurfaceElevated,
+                        label = "profileBackground"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                        label = "profileText"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .pressScale(press)
+                            .glow(CameraColors.Amber, spread = 4.dp, alpha = if (selected) 0.25f else 0f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
-                            .clickable { onUpdate(settings.copy(colorProfile = prof), false) }
+                            .background(background)
+                            .clickable(
+                                interactionSource = press,
+                                indication = LocalIndication.current
+                            ) { onUpdate(settings.copy(colorProfile = prof), false) }
                             .padding(vertical = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(prof.label, color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(prof.label, color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -240,23 +313,41 @@ fun SettingsSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         row.forEach { grid ->
                             val selected = settings.gridOverlay == grid
+                            val press = remember(grid) { MutableInteractionSource() }
+                            val background by animateColorAsState(
+                                targetValue = if (selected) CameraColors.AmberSoft else CameraColors.SurfaceElevated,
+                                label = "gridBackground"
+                            )
+                            val borderColor by animateColorAsState(
+                                targetValue = if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+                                label = "gridBorder"
+                            )
+                            val textColor by animateColorAsState(
+                                targetValue = if (selected) CameraColors.Amber else CameraColors.TextPrimary,
+                                label = "gridText"
+                            )
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .pressScale(press)
+                                    .glow(CameraColors.Amber, spread = 3.dp, alpha = if (selected) 0.22f else 0f)
                                     .clip(RoundedCornerShape(9.dp))
-                                    .background(if (selected) CameraColors.AmberSoft else CameraColors.SurfaceElevated)
+                                    .background(background)
                                     .border(
                                         0.7.dp,
-                                        if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+                                        borderColor,
                                         RoundedCornerShape(9.dp)
                                     )
-                                    .clickable { onUpdate(settings.copy(gridOverlay = grid), false) }
+                                    .clickable(
+                                        interactionSource = press,
+                                        indication = LocalIndication.current
+                                    ) { onUpdate(settings.copy(gridOverlay = grid), false) }
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = grid.label,
-                                    color = if (selected) CameraColors.Amber else CameraColors.TextPrimary,
+                                    color = textColor,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -381,23 +472,41 @@ fun SettingsSheet(
                     val fpsList = camState.supportedVideoFps.ifEmpty { listOf(30) }
                     fpsList.forEach { fps ->
                         val selected = camState.videoFps == fps
+                        val press = remember(fps) { MutableInteractionSource() }
+                        val background by animateColorAsState(
+                            targetValue = if (selected) CameraColors.AmberSoft else CameraColors.SurfaceElevated,
+                            label = "fpsBackground"
+                        )
+                        val borderColor by animateColorAsState(
+                            targetValue = if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+                            label = "fpsBorder"
+                        )
+                        val textColor by animateColorAsState(
+                            targetValue = if (selected) CameraColors.Amber else CameraColors.TextPrimary,
+                            label = "fpsText"
+                        )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .pressScale(press)
+                                .glow(CameraColors.Amber, spread = 4.dp, alpha = if (selected) 0.25f else 0f)
                                 .clip(RoundedCornerShape(9.dp))
-                                .background(if (selected) CameraColors.AmberSoft else CameraColors.SurfaceElevated)
+                                .background(background)
                                 .border(
                                     0.7.dp,
-                                    if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+                                    borderColor,
                                     RoundedCornerShape(9.dp)
                                 )
-                                .clickable { viewModel.setVideoFps(fps) }
+                                .clickable(
+                                    interactionSource = press,
+                                    indication = LocalIndication.current
+                                ) { viewModel.setVideoFps(fps) }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "${fps} fps",
-                                color = if (selected) CameraColors.Amber else CameraColors.TextPrimary,
+                                color = textColor,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -460,10 +569,30 @@ fun SettingsSheet(
             Spacer(Modifier.height(10.dp))
             Text("Backup de receitas favoritas", color = CameraColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = { exportFav.launch("camera_favoritos.json") }, colors = ButtonDefaults.buttonColors(containerColor = CameraColors.SurfaceElevated), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                val exportPress = remember { MutableInteractionSource() }
+                Button(
+                    onClick = { exportFav.launch("camera_favoritos.json") },
+                    colors = ButtonDefaults.buttonColors(containerColor = CameraColors.SurfaceElevated),
+                    shape = RoundedCornerShape(10.dp),
+                    interactionSource = exportPress,
+                    modifier = Modifier
+                        .weight(1f)
+                        .glow(CameraColors.Amber, spread = 8.dp, alpha = 0.18f)
+                        .pressScale(exportPress)
+                ) {
                     Text("Exportar JSON", color = CameraColors.TextPrimary, fontSize = 12.sp)
                 }
-                Button(onClick = { importFav.launch(arrayOf("application/json", "text/plain", "*/*")) }, colors = ButtonDefaults.buttonColors(containerColor = CameraColors.Amber), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                val importPress = remember { MutableInteractionSource() }
+                Button(
+                    onClick = { importFav.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    colors = ButtonDefaults.buttonColors(containerColor = CameraColors.Amber),
+                    shape = RoundedCornerShape(10.dp),
+                    interactionSource = importPress,
+                    modifier = Modifier
+                        .weight(1f)
+                        .glow(CameraColors.Amber, spread = 10.dp, alpha = 0.25f)
+                        .pressScale(importPress)
+                ) {
                     Text("Importar JSON", color = Color(0xFF1A1200), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
@@ -530,6 +659,7 @@ fun SettingsSheet(
                 }
                 Spacer(Modifier.height(10.dp))
                 val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                val copyPress = remember { MutableInteractionSource() }
                 Button(
                     onClick = {
                         val txt = buildString {
@@ -553,10 +683,15 @@ fun SettingsSheet(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CameraColors.SurfaceElevated, contentColor = CameraColors.Amber),
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    interactionSource = copyPress,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glow(CameraColors.Amber, spread = 8.dp, alpha = 0.16f)
+                        .pressScale(copyPress)
                 ) { Text("Copiar Diagnóstico", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
             }
             }
+        }
         }
     }
 }

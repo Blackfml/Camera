@@ -20,9 +20,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,6 +80,8 @@ import br.com.camera.app.ui.screens.GalleryScreen
 import br.com.camera.app.ui.screens.SettingsSheet
 import br.com.camera.app.ui.screens.StudioScreen
 import br.com.camera.app.ui.screens.TipsLibraryScreen
+import br.com.camera.app.ui.components.glow
+import br.com.camera.app.ui.components.pressScale
 import br.com.camera.app.ui.theme.CameraColors
 import br.com.camera.app.ui.theme.CameraTheme
 
@@ -209,6 +220,7 @@ class MainActivity : ComponentActivity() {
                             lineHeight = 20.sp
                         )
                         Spacer(Modifier.height(24.dp))
+                        val permissionPress = remember { MutableInteractionSource() }
                         Button(
                             onClick = {
                                 if (permissionBlocked) startActivity(
@@ -222,7 +234,11 @@ class MainActivity : ComponentActivity() {
                                 containerColor = CameraColors.Amber,
                                 contentColor = Color(0xFF140D00)
                             ),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            interactionSource = permissionPress,
+                            modifier = Modifier
+                                .glow(CameraColors.Amber, spread = 14.dp, alpha = 0.25f)
+                                .pressScale(permissionPress)
                         ) {
                             Text(if (permissionBlocked) "Abrir configurações" else "Permitir Câmera", fontWeight = FontWeight.Bold)
                         }
@@ -242,11 +258,27 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 } else {
-                    when (state.screen) {
-                        AppScreen.CAMERA -> CameraScreen(state = state, viewModel = viewModel)
-                        AppScreen.GALLERY -> GalleryScreen(viewModel = viewModel)
-                        AppScreen.STUDIO -> StudioScreen(state = state, viewModel = viewModel)
-                        AppScreen.TIPS_LIBRARY -> TipsLibraryScreen(viewModel = viewModel)
+                    AnimatedContent(
+                        targetState = state.screen,
+                        transitionSpec = {
+                            val enteringCamera = targetState == AppScreen.CAMERA
+                            val leavingCamera = initialState == AppScreen.CAMERA
+                            val transform = when {
+                                enteringCamera -> EnterTransition.None togetherWith fadeOut(tween(160))
+                                leavingCamera -> (fadeIn(tween(260)) + scaleIn(tween(260), initialScale = 0.96f)) togetherWith ExitTransition.None
+                                else -> (fadeIn(tween(260)) + scaleIn(tween(260), initialScale = 0.96f)) togetherWith fadeOut(tween(160))
+                            }
+                            transform.targetContentZIndex = if (enteringCamera) 1f else 0f
+                            transform
+                        },
+                        label = "screen"
+                    ) { screen ->
+                        when (screen) {
+                            AppScreen.CAMERA -> CameraScreen(state = state, viewModel = viewModel)
+                            AppScreen.GALLERY -> GalleryScreen(viewModel = viewModel)
+                            AppScreen.STUDIO -> StudioScreen(state = state, viewModel = viewModel)
+                            AppScreen.TIPS_LIBRARY -> TipsLibraryScreen(viewModel = viewModel)
+                        }
                     }
 
                     if (state.showSettingsSheet) {
@@ -417,13 +449,18 @@ private fun OnboardingOverlay(onFinish: () -> Unit, onExit: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(12.dp))
+            val ctaPress = remember { MutableInteractionSource() }
             Button(
                 onClick = {
                     if (page < pages.lastIndex) page++ else onFinish()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = CameraColors.Amber, contentColor = Color(0xFF140D00)),
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                interactionSource = ctaPress,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glow(CameraColors.Amber, spread = 14.dp, alpha = 0.25f)
+                    .pressScale(ctaPress)
             ) { Text(pages[page].third, fontWeight = FontWeight.Bold) }
             TextButton(onClick = onFinish) { Text("Pular", color = CameraColors.TextSecondary) }
         }
