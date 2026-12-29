@@ -69,7 +69,10 @@ fun SettingsSheet(
     val exportFav = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null && viewModel != null) scope.launch {
             val json = viewModel.exportFavoritesBackup()
-            runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) } }
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+                    ?: error("openOutputStream retornou null")
+            }
         }
     }
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->

@@ -165,7 +165,9 @@ object MultiFrameProcessor {
             referenceGrid = MultiFrameProcessor.lumaGrid(accumulator, gw, gh)
         }
 
+        @Synchronized
         fun add(frame: Bitmap): Boolean {
+            if (accumulator.isRecycled || frame.isRecycled) return false
             if (frame.width != w || frame.height != h) return false
             val (dx, dy) = FrameAligner.estimateShift(
                 referenceGrid,
@@ -180,6 +182,7 @@ object MultiFrameProcessor {
             val frameRow = IntArray(w)
             val outRow = IntArray(w)
             for (y in 0 until h) {
+                if (accumulator.isRecycled || frame.isRecycled) return false
                 accumulator.getPixels(accRow, 0, w, 0, y, w, 1)
                 val sy = (y + shiftY).coerceIn(0, h - 1)
                 frame.getPixels(frameRow, 0, w, 0, sy, w, 1)

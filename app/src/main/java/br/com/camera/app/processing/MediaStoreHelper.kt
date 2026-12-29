@@ -67,7 +67,7 @@ object MediaStoreHelper {
                 FileInputStream(sourceFile).use { input ->
                     input.copyTo(out)
                 }
-            }
+            } ?: error("openOutputStream retornou null")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
@@ -199,7 +199,8 @@ object MediaStoreHelper {
             }
             context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
                 FileInputStream(tempFile).use { input -> input.copyTo(out) }
-            } != null
+            } ?: error("openOutputStream retornou null")
+            true
         }.getOrDefault(false).also {
             tempFile.delete()
             oldExifFile?.delete()

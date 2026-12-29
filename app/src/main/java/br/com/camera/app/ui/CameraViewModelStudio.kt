@@ -175,11 +175,19 @@ import kotlin.math.roundToInt
         hapticTick()
     }
 
+    internal fun cleanupOldStudioOriginals(cacheDir: File, keepPath: String?) {
+        cacheDir.listFiles { f ->
+            (f.name.startsWith("studio_original_") || f.name == "last_capture_original.jpg") &&
+                f.absolutePath != keepPath
+        }?.forEach { it.delete() }
+    }
+
     internal fun CameraViewModel.openStudioFromRaw(rawPath: String, processedUri: Uri, recipeUsed: EnhancementRecipe, presetUsed: PhotoPreset?) {
         studioRenderJob?.cancel()
         studioAutoSaveJob?.cancel()
         resetStudioHistory(recipeUsed)
         studioLut = null
+        cleanupOldStudioOriginals(getApplication<Application>().cacheDir, rawPath)
         _state.update {
             it.copy(
                 screen = AppScreen.STUDIO,
@@ -249,6 +257,11 @@ import kotlin.math.roundToInt
                 screen = AppScreen.STUDIO,
                 isStudioWorking = true,
                 studioSavedFeedback = null,
+                studioRecipe = EnhancementRecipe(),
+                studioPreset = null,
+                studioAutoBaseRecipe = null,
+                studioAutoIntensity = 0f,
+                studioWbPicking = false,
                 studioAutoSaveUri = null,
                 studioOriginalPath = null,
                 studioVariations = emptyList(),
@@ -277,26 +290,16 @@ import kotlin.math.roundToInt
             val evaluation = PhotoEvaluator.evaluate(loaded, analysis)
             val variations = ImageEnhancer.buildAutoVariations(analysis)
             val variationThumbs = buildVariationThumbs(loaded, variations)
-            // A photo that already scores well gets a subtle 35% Auto IA polish
-            // instead of a full-strength recipe or no refinement at all.
-            val alreadyOptimized = evaluation.score >= 85 && evaluation.improvements.size <= 3
-            val initialBase = if (alreadyOptimized) evaluation.suggestedRecipe else null
-            val initialRecipe = initialBase?.let { ImageEnhancer.scaleRecipe(it, 0.35f) }
-                ?: EnhancementRecipe()
-            val initialEdited = if (initialBase != null) {
-                ImageEnhancer.applyRecipe(loaded, initialRecipe, faceCount = 0)
-            } else {
-                loaded.copy(Bitmap.Config.ARGB_8888, false)
-            }
+            val initialEdited = loaded.copy(Bitmap.Config.ARGB_8888, false)
             withContext(Dispatchers.Main) {
-                resetStudioHistory(initialRecipe)
+                resetStudioHistory(EnhancementRecipe())
                 _state.update {
                     it.copy(
                         isStudioWorking = false,
                         studioOriginalBitmap = loaded,
                         studioEditedBitmap = initialEdited,
-                        studioRecipe = initialRecipe,
-                        studioPreset = if (initialBase != null) PhotoPreset.AUTO_AI else null,
+                        studioRecipe = EnhancementRecipe(),
+                        studioPreset = null,
                         studioEvaluation = evaluation,
                         studioVariations = variations,
                         studioVariationThumbs = variationThumbs,
@@ -307,12 +310,11 @@ import kotlin.math.roundToInt
                         studioScore = evaluation.score,
                         studioBeforeScore = evaluation.score,
                         studioLiveScore = evaluation.score,
-                        studioAutoBaseRecipe = initialBase,
-                        studioAutoIntensity = if (initialBase != null) 0.35f else 1f,
+                        studioAutoBaseRecipe = null,
+                        studioAutoIntensity = 0f,
                         studioFaceCount = 0
                     )
                 }
-                if (initialBase != null) renderStudioPreview(initialRecipe)
             }
         }
     }
@@ -728,10 +730,23 @@ import kotlin.math.roundToInt
 
     internal fun CameraViewModel.autoLevelStudioPhoto() {
         val orig = _state.value.studioOriginalBitmap ?: return
+        if (orig.isRecycled) {
+            _state.update { it.copy(studioSavedFeedback = "Foto indisponível para endireitar") }
+            return
+        }
         _state.update { it.copy(isStudioWorking = true) }
         viewModelScope.launch(Dispatchers.Default) {
             val angle = estimateTiltAngle(orig)
             withContext(Dispatchers.Main) {
+                if (angle == null) {
+                    _state.update {
+                        it.copy(
+                            isStudioWorking = false,
+                            studioSavedFeedback = "Não foi possível detectar o horizonte"
+                        )
+                    }
+                    return@withContext
+                }
                 if (abs(angle) <= 0.5f) {
                     _state.update { it.copy(isStudioWorking = false, studioSavedFeedback = "Horizonte já estava reto") }
                     renderStudioPreview(_state.value.studioRecipe)
@@ -752,36 +767,57 @@ import kotlin.math.roundToInt
         }
     }
 
-    internal fun CameraViewModel.estimateTiltAngle(bitmap: Bitmap): Float {
-        // Lightweight horizon estimation via weighted edge direction on a downscaled buffer.
+    internal fun tiltFromGradientRadians(
+        anglesRad: List<Float>,
+        minSamples: Int = 10,
+        maxDeviationDegrees: Float = 15f
+    ): Float? {
+        if (anglesRad.size < minSamples) return null
+        val tilts = ArrayList<Float>(anglesRad.size)
+        for (rad in anglesRad) {
+            if (!rad.isFinite()) continue
+            var deviation = Math.toDegrees(rad.toDouble()).toFloat() - 90f
+            while (deviation > 90f) deviation -= 180f
+            while (deviation < -90f) deviation += 180f
+            if (deviation.isFinite() && abs(deviation) < maxDeviationDegrees) tilts.add(deviation)
+        }
+        if (tilts.size < minSamples) return null
+        tilts.sort()
+        val mid = tilts.size / 2
+        return if (tilts.size % 2 == 1) tilts[mid] else (tilts[mid - 1] + tilts[mid]) / 2f
+    }
+
+    internal fun CameraViewModel.estimateTiltAngle(bitmap: Bitmap): Float? {
+        if (bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 32) return null
         val scale = minOf(1f, 220f / maxOf(bitmap.width, bitmap.height))
         val w = (bitmap.width * scale).toInt().coerceAtLeast(32)
         val h = (bitmap.height * scale).toInt().coerceAtLeast(32)
-        val small = Bitmap.createScaledBitmap(bitmap, w, h, true)
-        val step = 3
-        val grads = mutableListOf<Pair<Float, Float>>()
-        for (y in step until h - step step step) {
-            for (x in step until w - step step step) {
-                val gx = (lumaAt(small, x + step, y) - lumaAt(small, x - step, y)).toDouble()
-                val gy = (lumaAt(small, x, y + step) - lumaAt(small, x, y - step)).toDouble()
-                val mag = kotlin.math.sqrt(gx * gx + gy * gy)
-                if (mag > 18.0) {
-                    grads.add(mag.toFloat() to kotlin.math.atan2(gy, gx).toFloat())
+        val sameSize = w == bitmap.width && h == bitmap.height
+        val small = if (sameSize) bitmap else {
+            runCatching { Bitmap.createScaledBitmap(bitmap, w, h, true) }.getOrNull() ?: return null
+        }
+        try {
+            val step = 3
+            val angles = ArrayList<Float>()
+            for (y in step until h - step step step) {
+                if (small.isRecycled) return null
+                for (x in step until w - step step step) {
+                    val gx = (lumaAt(small, x + step, y) - lumaAt(small, x - step, y)).toDouble()
+                    val gy = (lumaAt(small, x, y + step) - lumaAt(small, x, y - step)).toDouble()
+                    val mag = kotlin.math.sqrt(gx * gx + gy * gy)
+                    if (mag > 18.0) {
+                        angles.add(kotlin.math.atan2(gy, gx).toFloat())
+                    }
                 }
             }
+            return tiltFromGradientRadians(angles)
+        } finally {
+            if (small !== bitmap && !small.isRecycled) small.recycle()
         }
-        small.recycle()
-        if (grads.size < 40) return 0f
-        // Average of gradient directions closest to horizontal (reject vertical edges)
-        val horizontal = grads.filter { abs(kotlin.math.sin(it.second.toDouble())) > 0.82 }.take(600)
-        if (horizontal.size < 10) return 0f
-        val meanAngle = horizontal.map { it.second.toDouble() }.average()
-        val meanRoll = java.lang.Math.toDegrees(meanAngle).toFloat()
-        return (meanRoll % 180f).let { if (it > 90f) it - 180f else if (it < -90f) it + 180f else it }
     }
 
     internal fun CameraViewModel.lumaAt(b: Bitmap, x: Int, y: Int): Float {
-        if (x < 0 || y < 0 || x >= b.width || y >= b.height) return 128f
+        if (b.isRecycled || x < 0 || y < 0 || x >= b.width || y >= b.height) return 128f
         val c = b.getPixel(x, y)
         return 0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)
     }
@@ -1045,7 +1081,7 @@ import kotlin.math.roundToInt
                             exifSourcePath = rawPath,
                             exifSourceUri = uri,
                             description = metaDescription
-                        )
+                        ) ?: return@runCatching null
                         val thumb = Bitmap.createScaledBitmap(
                             processed,
                             180,
@@ -1064,10 +1100,10 @@ import kotlin.math.roundToInt
                     _state.update {
                         it.copy(
                             isStudioWorking = false,
-                            lastThumbUri = outcome.first ?: it.lastThumbUri,
+                            lastThumbUri = outcome.first,
                             lastThumbBitmap = outcome.second,
                             lastThumbIsVideo = false,
-                            studioSavedFeedback = if (outcome.first != null) "Cópia salva em Pictures/camera" else "Falha ao salvar"
+                            studioSavedFeedback = "Cópia salva em Pictures/camera"
                         )
                     }
                 } else {

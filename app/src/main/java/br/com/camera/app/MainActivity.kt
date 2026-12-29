@@ -5,8 +5,10 @@ import br.com.camera.app.ui.*
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
@@ -39,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,11 +51,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import br.com.camera.app.ui.AppScreen
 import br.com.camera.app.ui.CameraViewModel
 import br.com.camera.app.ui.screens.CameraScreen
@@ -114,11 +120,36 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                var permissionBlocked by remember { mutableStateOf(false) }
+
                 val permissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestMultiplePermissions()
                 ) { results ->
-                    hasCameraPermission = results[Manifest.permission.CAMERA] == true ||
+                    val cameraResult = results[Manifest.permission.CAMERA]
+                    val granted = cameraResult == true ||
                         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    if (cameraResult == false) {
+                        permissionBlocked = !this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+                    } else if (granted) {
+                        permissionBlocked = false
+                    }
+                    hasCameraPermission = granted
+                }
+
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED
+                            hasCameraPermission = granted
+                            if (granted) permissionBlocked = false
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
                 BackHandler(enabled = state.screen != AppScreen.CAMERA || state.showSettingsSheet) {
@@ -172,14 +203,21 @@ class MainActivity : ComponentActivity() {
                         )
                         Spacer(Modifier.height(24.dp))
                         Button(
-                            onClick = { permissionLauncher.launch(requiredPermissions) },
+                            onClick = {
+                                if (permissionBlocked) startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", packageName, null)
+                                    )
+                                ) else permissionLauncher.launch(requiredPermissions)
+                            },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = CameraColors.Amber,
                                 contentColor = Color(0xFF140D00)
                             ),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("Permitir Câmera", fontWeight = FontWeight.Bold)
+                            Text(if (permissionBlocked) "Abrir configurações" else "Permitir Câmera", fontWeight = FontWeight.Bold)
                         }
                     }
                 } else {

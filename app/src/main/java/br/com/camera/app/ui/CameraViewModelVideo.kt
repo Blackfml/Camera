@@ -566,6 +566,7 @@ import kotlin.math.roundToInt
                     }
                     val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
                     ctx.contentResolver.openOutputStream(uri)?.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+                        ?: error("openOutputStream retornou null")
                     _state.update { it.copy(lastThumbUri = uri, lastThumbIsVideo = true) }
                     true
                 }.getOrDefault(false).also { tmp.delete() }

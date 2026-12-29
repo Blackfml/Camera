@@ -500,11 +500,16 @@ import kotlin.math.roundToInt
                             fipFrames.drop(1).forEach { it.bitmap.recycle() }
                         } else if (extraFiles.isNotEmpty()) {
                             if (snapshot.longExposureMode != LongExposureMode.OFF) {
+                                if (!oriented.isMutable) {
+                                    val copy = oriented.copy(Bitmap.Config.ARGB_8888, true)
+                                    oriented.recycle()
+                                    oriented = copy
+                                }
                                 val session = MultiFrameProcessor.LightTrailSession(oriented)
                                 for (ef in extraFiles) {
                                     val e = decodeAlignedExtra(ef) ?: continue
-                                    runCatching { session.add(e) }
-                                    e.recycle()
+                                    if (!e.isRecycled) runCatching { session.add(e) }
+                                    if (!e.isRecycled) e.recycle()
                                 }
                             } else {
                                 val frames = mutableListOf(oriented)
@@ -619,17 +624,18 @@ import kotlin.math.roundToInt
                             description = "camera | ${if (isFip) "FIP ${snapshot.settings.fipStyle.label}" else snapshot.selectedPreset.label} | ${captureAnalysis.scene.label} | score:${captureEval.score} | $captureResolution"
                         )
 
-                        finalThumb = Bitmap.createScaledBitmap(
+                        finalThumb = if (finalUri != null) Bitmap.createScaledBitmap(
                             enhanced,
                             180,
                             ((enhanced.height * 180f) / enhanced.width.coerceAtLeast(1)).roundToInt().coerceAtLeast(1),
                             true
-                        )
+                        ) else null
 
                         // Keep an unprocessed full-res copy so Studio can show an honest
                         // "Antes" and re-render edits from the real original.
                         runCatching {
-                            val rawKeep = File(ctx.cacheDir, "last_capture_original.jpg")
+                            cleanupOldStudioOriginals(ctx.cacheDir, _state.value.studioOriginalPath)
+                            val rawKeep = File(ctx.cacheDir, "studio_original_${System.currentTimeMillis()}.jpg")
                             val keepBitmap = fipOriginalBase ?: oriented
                             FileOutputStream(rawKeep).use { out ->
                                 keepBitmap.compress(Bitmap.CompressFormat.JPEG, 100, out)
@@ -646,13 +652,22 @@ import kotlin.math.roundToInt
                             val eval = captureEval
                             val variations = ImageEnhancer.buildAutoVariations(captureAnalysis, recipe.portraitFx)
                             val variationThumbs = buildVariationThumbs(oriented, variations, captureAnalysis.faceCount)
+                            studioAutoSaveJob?.cancel()
+                            studioRenderJob?.cancel()
+                            studioLut = null
+                            cleanupOldStudioOriginals(ctx.cacheDir, lastOriginalPath)
+                            resetStudioHistory(recipe)
                             _state.update {
                                 it.copy(
                                     screen = AppScreen.STUDIO,
+                                    isStudioWorking = false,
                                     studioOriginalBitmap = downscaleForStudio(oriented),
                                     studioEditedBitmap = downscaleForStudio(enhanced),
                                     studioRecipe = recipe,
                                     studioPreset = snapshot.selectedPreset,
+                                    studioAutoBaseRecipe = if (snapshot.selectedPreset == PhotoPreset.AUTO_AI) recipe else null,
+                                    studioAutoIntensity = if (snapshot.selectedPreset == PhotoPreset.AUTO_AI) 1f else 0f,
+                                    studioWbPicking = false,
                                     studioEvaluation = eval,
                                     studioVariations = variations,
                                     studioVariationThumbs = variationThumbs,
@@ -663,7 +678,17 @@ import kotlin.math.roundToInt
                                     studioSceneLabel = captureAnalysis.scene.label,
                                     studioResolution = MediaStoreHelper.resolutionLabel(enhanced.width, enhanced.height),
                                     studioScore = eval.score,
-                                    studioFaceCount = captureAnalysis.faceCount
+                                    studioBeforeScore = eval.score,
+                                    studioLiveScore = eval.score,
+                                    studioFaceCount = captureAnalysis.faceCount,
+                                    studioCropRatio = null,
+                                    studioKeystone = 0f,
+                                    studioMirror = false,
+                                    studioQuarterTurns = 0,
+                                    studioStraightenDegrees = 0f,
+                                    studioLutName = null,
+                                    studioHistogram = null,
+                                    studioExif = emptyList()
                                 )
                             }
                         }
@@ -697,7 +722,9 @@ import kotlin.math.roundToInt
                             lastThumbIsVideo = false
                         )
                     }
-                    if (!snapshot.settings.autoOpenStudio && _state.value.pendingCaptures <= 1) {
+                    if (finalUri == null && _state.value.pendingCaptures <= 1) {
+                        showToast("Falha ao salvar em Pictures/camera")
+                    } else if (!snapshot.settings.autoOpenStudio && _state.value.pendingCaptures <= 1) {
                         if (snapshot.mode == CameraMode.PORTRAIT && appliedPortraitFx > 0 && portraitFallbackNoFace) {
                             showToast("Retrato salvo, mas sem rosto detectado — fundo não desfocado")
                         } else {
