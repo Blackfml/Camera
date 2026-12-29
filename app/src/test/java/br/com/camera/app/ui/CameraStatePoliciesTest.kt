@@ -7,6 +7,7 @@ import br.com.camera.app.model.WhiteBalanceMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CameraStatePoliciesTest {
@@ -236,5 +237,71 @@ class CameraStatePoliciesTest {
         assertEquals(PhotoPreset.CLEAN_NIGHT, autoPresetForMode(CameraMode.NIGHT, PhotoPreset.AUTO_AI))
         assertEquals(PhotoPreset.NATURAL_PRO, autoPresetForMode(CameraMode.MANUAL, PhotoPreset.AUTO_AI))
         assertEquals(PhotoPreset.VIVID_LANDSCAPE, autoPresetForMode(CameraMode.VIDEO, PhotoPreset.VIVID_LANDSCAPE))
+    }
+
+    @Test fun autoExposureAdjustmentStopsDuringCaptureAndLocks() {
+        assertTrue(
+            canAutoAdjustExposure(
+                mode = CameraMode.AUTO_PRO,
+                isCapturing = false,
+                hasPendingCaptures = false,
+                aeAfLocked = false,
+                focusLocked = false
+            )
+        )
+        assertFalse(
+            canAutoAdjustExposure(
+                mode = CameraMode.MANUAL,
+                isCapturing = false,
+                hasPendingCaptures = false,
+                aeAfLocked = false,
+                focusLocked = false
+            )
+        )
+        assertFalse(
+            canAutoAdjustExposure(
+                mode = CameraMode.VIDEO,
+                isCapturing = false,
+                hasPendingCaptures = false,
+                aeAfLocked = false,
+                focusLocked = false
+            )
+        )
+        assertFalse(
+            canAutoAdjustExposure(
+                mode = CameraMode.AUTO_PRO,
+                isCapturing = true,
+                hasPendingCaptures = false,
+                aeAfLocked = false,
+                focusLocked = false
+            )
+        )
+        assertFalse(
+            canAutoAdjustExposure(
+                mode = CameraMode.AUTO_PRO,
+                isCapturing = false,
+                hasPendingCaptures = true,
+                aeAfLocked = false,
+                focusLocked = false
+            )
+        )
+        assertFalse(
+            canAutoAdjustExposure(
+                mode = CameraMode.AUTO_PRO,
+                isCapturing = false,
+                hasPendingCaptures = false,
+                aeAfLocked = true,
+                focusLocked = false
+            )
+        )
+        assertFalse(
+            canAutoAdjustExposure(
+                mode = CameraMode.AUTO_PRO,
+                isCapturing = false,
+                hasPendingCaptures = false,
+                aeAfLocked = false,
+                focusLocked = true
+            )
+        )
     }
 }

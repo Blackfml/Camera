@@ -6,6 +6,7 @@ import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 data class ExifExposure(
     val iso: Int? = null,
@@ -381,6 +382,53 @@ internal object ManualExposureSolver {
         if (isoRange != null) iso = iso.coerceIn(isoRange.first, isoRange.last)
         if (exposureRange != null) shutter = shutter.coerceIn(exposureRange.first, exposureRange.last)
         return ManualExposurePair(iso, shutter)
+    }
+}
+
+internal object ManualBracketExposure {
+    fun scale(
+        base: ManualExposurePair,
+        deltaEv: Float,
+        isoRange: IntRange?,
+        exposureRangeNs: LongRange?
+    ): ManualExposurePair {
+        if (abs(deltaEv) < 0.0001f || base.iso <= 0 || base.shutterNs <= 0L) return base
+        val factor = 2.0.pow(deltaEv.toDouble())
+        var iso = base.iso.toDouble()
+        var shutter = base.shutterNs.toDouble()
+        val minIso = isoRange?.first?.toDouble() ?: 1.0
+        val maxIso = isoRange?.last?.toDouble() ?: Int.MAX_VALUE.toDouble()
+        val minShutter = exposureRangeNs?.first?.toDouble() ?: 1.0
+        val maxShutter = exposureRangeNs?.last?.toDouble() ?: Long.MAX_VALUE.toDouble()
+
+        if (factor > 1.0) {
+            val neededShutter = shutter * factor
+            if (neededShutter <= maxShutter) {
+                shutter = neededShutter
+            } else {
+                shutter = maxShutter.coerceAtLeast(shutter)
+                val remaining = factor / (shutter / base.shutterNs.toDouble())
+                iso *= remaining
+            }
+            if (iso > maxIso) iso = maxIso
+        } else {
+            val neededIso = iso * factor
+            if (neededIso >= minIso) {
+                iso = neededIso
+            } else {
+                iso = minIso.coerceAtMost(iso)
+                val remaining = factor / (iso / base.iso.toDouble())
+                shutter *= remaining
+            }
+            if (shutter < minShutter) shutter = minShutter
+        }
+
+        iso = iso.coerceIn(minIso, maxIso)
+        shutter = shutter.coerceIn(minShutter, maxShutter)
+        return ManualExposurePair(
+            iso = iso.roundToInt().coerceAtLeast(1),
+            shutterNs = shutter.roundToLong().coerceAtLeast(1L)
+        )
     }
 }
 

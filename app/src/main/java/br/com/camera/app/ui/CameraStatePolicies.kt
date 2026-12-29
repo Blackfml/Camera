@@ -79,6 +79,19 @@ internal fun autoPresetForMode(mode: CameraMode, currentPreset: PhotoPreset): Ph
     CameraMode.VIDEO -> currentPreset
 }
 
+internal fun canAutoAdjustExposure(
+    mode: CameraMode,
+    isCapturing: Boolean,
+    hasPendingCaptures: Boolean,
+    aeAfLocked: Boolean,
+    focusLocked: Boolean
+): Boolean = mode != CameraMode.MANUAL &&
+    mode != CameraMode.VIDEO &&
+    !isCapturing &&
+    !hasPendingCaptures &&
+    !aeAfLocked &&
+    !focusLocked
+
 internal fun ManualSettings.withAutoControls(): ManualSettings = copy(
     evIndex = 0,
     iso = null,
