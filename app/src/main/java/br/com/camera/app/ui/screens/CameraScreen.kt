@@ -728,9 +728,9 @@ fun CameraScreen(
                         )
                         MiniToolButton(
                             iconRotation = uiIconRotation,
-                            icon = if (state.isVideoMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                            label = if (state.isVideoMuted) "Mudo" else "Áudio",
-                            active = !state.isVideoMuted,
+                            icon = if (state.settings.videoMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            label = if (state.settings.videoMuted) "Mudo" else "Áudio",
+                            active = !state.settings.videoMuted,
                             onClick = viewModel::toggleVideoMute
                         )
                         if (state.flash == FlashOption.ON) {
@@ -789,6 +789,13 @@ fun CameraScreen(
                         )
                     }
                     MiniToolButton(
+                        iconRotation = uiIconRotation,
+                        icon = Icons.Rounded.PhotoLibrary,
+                        label = "Galeria",
+                        active = false,
+                        onClick = viewModel::openGallery
+                    )
+                    MiniToolButton(
                             iconRotation = uiIconRotation,
                         icon = Icons.Rounded.VisibilityOff,
                         label = "Limpo",
@@ -820,7 +827,8 @@ fun CameraScreen(
                             .border(1.dp, CameraColors.GlassBorder, RoundedCornerShape(14.dp))
                             .clickable {
                                 if (recordingSnapshot) viewModel.captureVideoSnapshot()
-                                else viewModel.openStudioForLastPhoto()
+                                else if (state.lastThumbUri != null) viewModel.openStudioForLastPhoto()
+                                else viewModel.openGallery()
                             },
                         contentAlignment = Alignment.Center
                     ) {

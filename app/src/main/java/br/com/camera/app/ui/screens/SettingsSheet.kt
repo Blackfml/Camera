@@ -51,7 +51,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.rememberCoroutineScope
+import br.com.camera.app.data.FavoritesImportOutcome
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,11 +71,18 @@ fun SettingsSheet(
     val scope = rememberCoroutineScope()
     val exportFav = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null && viewModel != null) scope.launch {
-            val json = viewModel.exportFavoritesBackup()
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
-                    ?: error("openOutputStream retornou null")
-            }
+            val ok = runCatching {
+                withContext(Dispatchers.IO) {
+                    val json = viewModel.exportFavoritesBackup()
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+                        ?: error("openOutputStream retornou null")
+                }
+            }.isSuccess
+            android.widget.Toast.makeText(
+                context,
+                if (ok) "Favoritos exportados" else "Falha ao exportar favoritos",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
         }
     }
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -81,8 +91,25 @@ fun SettingsSheet(
     }
     val importFav = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && viewModel != null) scope.launch {
-            val text = runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull() ?: return@launch
-            viewModel.importFavoritesBackup(text)
+            val text = runCatching {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }
+            }.getOrNull()
+            if (text == null) {
+                android.widget.Toast.makeText(context, "Falha ao ler o arquivo", android.widget.Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val outcome = runCatching {
+                withContext(Dispatchers.IO) { viewModel.importFavoritesBackup(text) }
+            }.getOrNull()
+            val message = when (outcome) {
+                is FavoritesImportOutcome.Imported -> "Favoritos importados: ${outcome.count}"
+                FavoritesImportOutcome.Empty -> "Nenhuma receita encontrada no arquivo"
+                FavoritesImportOutcome.InvalidJson -> "Arquivo de favoritos inválido"
+                null -> "Falha ao importar favoritos"
+            }
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 

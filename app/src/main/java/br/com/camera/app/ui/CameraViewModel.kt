@@ -141,7 +141,6 @@ data class CameraUiState(
     val supportedVideoCodecs: List<VideoCodec> = listOf(VideoCodec.H264),
     val videoAudioDb: Float = -90f,
     val videoAudioActive: Boolean = false,
-    val isVideoMuted: Boolean = false,
     val externalMicName: String? = null,
     val torchStrengthLevel: Int = 2,
     val aeAfLocked: Boolean = false,
@@ -515,7 +514,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         supportedVideoCodecs = supportedCodecs,
                         supportsHevc = hevcAvailable,
                         videoCodec = effectiveCodec,
-                        isVideoMuted = cur.settings.videoMuted,
                         torchStrengthLevel = cur.settings.torchStrengthLevel,
                         manual = cur.manual.copy(
                             evMinIndex = evMin,

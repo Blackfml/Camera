@@ -50,6 +50,26 @@ internal fun videoShortcutBlock(
     else -> VideoShortcutBlock.NONE
 }
 
+internal fun volumeShutterAllowed(
+    screen: AppScreen,
+    isCameraReady: Boolean,
+    showSettingsSheet: Boolean,
+    isRecording: Boolean,
+    isTimelapseActive: Boolean,
+    isTimelapseEncoding: Boolean,
+    isCapturing: Boolean,
+    countdownRemaining: Int,
+    onboardingVisible: Boolean
+): Boolean = screen == AppScreen.CAMERA &&
+    isCameraReady &&
+    !showSettingsSheet &&
+    !isRecording &&
+    !isTimelapseActive &&
+    !isTimelapseEncoding &&
+    !isCapturing &&
+    countdownRemaining == 0 &&
+    !onboardingVisible
+
 internal fun autoPresetForMode(mode: CameraMode, currentPreset: PhotoPreset): PhotoPreset = when (mode) {
     CameraMode.AUTO_PRO -> PhotoPreset.AUTO_AI
     CameraMode.FIP -> PhotoPreset.FIP_NATURAL

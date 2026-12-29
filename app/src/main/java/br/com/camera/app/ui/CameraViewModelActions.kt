@@ -9,6 +9,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewModelScope
+import br.com.camera.app.data.FavoritesImportOutcome
 import br.com.camera.app.model.CameraMode
 import br.com.camera.app.model.EnhancementRecipe
 import kotlinx.coroutines.flow.update
@@ -88,7 +89,11 @@ import kotlinx.coroutines.launch
 
     internal suspend fun CameraViewModel.exportFavoritesBackup(): String = settingsStore.exportFavoritesJson()
 
-    internal suspend fun CameraViewModel.importFavoritesBackup(json: String): Int = settingsStore.importFavoritesJson(json)
+    internal suspend fun CameraViewModel.importFavoritesBackup(json: String): FavoritesImportOutcome {
+        val outcome = settingsStore.importFavoritesJson(json)
+        if (outcome is FavoritesImportOutcome.Imported) loadFavoriteRecipes()
+        return outcome
+    }
 
     internal fun CameraViewModel.openGallery() {
         if (_state.value.isRecording) {
@@ -108,9 +113,9 @@ import kotlinx.coroutines.launch
         }
         viewModelScope.launch {
             val name = "Receita ${System.currentTimeMillis().toString().takeLast(4)}"
-            settingsStore.saveFavoriteRecipe(name, r)
+            val savedName = settingsStore.saveFavoriteRecipe(name, r)
             loadFavoriteRecipes()
-            showToast("Receita salva: $name")
+            showToast("Receita salva: $savedName")
         }
     }
 

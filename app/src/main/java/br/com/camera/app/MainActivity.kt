@@ -23,6 +23,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -44,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +53,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,6 +86,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val viewModel: CameraViewModel by viewModels()
+    private var onboardingVisible = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,6 +101,7 @@ class MainActivity : ComponentActivity() {
                 val state by viewModel.state.collectAsState()
                 val prefs = remember { getSharedPreferences("camera_prefs", MODE_PRIVATE) }
                 var showOnboarding by remember { mutableStateOf(!prefs.getBoolean("onboarding_done", false)) }
+                SideEffect { onboardingVisible = showOnboarding }
 
                 val requiredPermissions = remember {
                     buildList {
@@ -153,7 +159,7 @@ class MainActivity : ComponentActivity() {
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                BackHandler(enabled = state.screen != AppScreen.CAMERA || state.showSettingsSheet) {
+                BackHandler(enabled = !showOnboarding && (state.screen != AppScreen.CAMERA || state.showSettingsSheet)) {
                     if (state.showSettingsSheet) viewModel.setSettingsSheetVisible(false)
                     else viewModel.openCameraScreen()
                 }
@@ -227,10 +233,13 @@ class MainActivity : ComponentActivity() {
                             .fillMaxSize()
                             .background(CameraColors.Obsidian)
                     ) {
-                        OnboardingOverlay(onFinish = {
-                            prefs.edit().putBoolean("onboarding_done", true).apply()
-                            showOnboarding = false
-                        })
+                        OnboardingOverlay(
+                            onFinish = {
+                                prefs.edit().putBoolean("onboarding_done", true).apply()
+                                showOnboarding = false
+                            },
+                            onExit = { this@MainActivity.finish() }
+                        )
                     }
                 } else {
                     when (state.screen) {
@@ -281,9 +290,19 @@ class MainActivity : ComponentActivity() {
             }
             return true
         }
-        // Volume (+/-) as shutter button while the camera is visible and ready.
         return if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (st.screen == AppScreen.CAMERA && st.isCameraReady) {
+            if (volumeShutterAllowed(
+                    screen = st.screen,
+                    isCameraReady = st.isCameraReady,
+                    showSettingsSheet = st.showSettingsSheet,
+                    isRecording = st.isRecording,
+                    isTimelapseActive = st.isTimelapseActive,
+                    isTimelapseEncoding = st.isTimelapseEncoding,
+                    isCapturing = st.isCapturing,
+                    countdownRemaining = st.countdownRemaining,
+                    onboardingVisible = onboardingVisible
+                )
+            ) {
                 if (event.repeatCount == 0) viewModel.onShutterClicked()
                 true
             } else {
@@ -323,13 +342,17 @@ class MainActivity : ComponentActivity() {
 
 
 @Composable
-private fun OnboardingOverlay(onFinish: () -> Unit) {
+private fun OnboardingOverlay(onFinish: () -> Unit, onExit: () -> Unit) {
     var page by remember { mutableStateOf(0) }
+    var dragAccum by remember { mutableStateOf(0f) }
     val pages = listOf(
         Triple("Fotografe como profissional", "Dicas em tempo real de luz, composição, ângulo e nitidez. O app analisa a cena e sugere ajustes sem atrapalhar.", "Começar"),
         Triple("Estúdio com IA local", "Edite com receitas, HSL, curvas, LUTs .cube, histórico desfazer/refazer e exportação para redes sociais — tudo no aparelho.", "Ver recursos"),
         Triple("Mais controle, menos esforço", "HDR+/Noite multi-quadro, RAW/DNG, longa exposição, timelapse, HEVC, galeria integrada e captura mãos livres por palma ou voz.", "Usar o app")
     )
+    BackHandler {
+        if (page > 0) page-- else onExit()
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -348,21 +371,51 @@ private fun OnboardingOverlay(onFinish: () -> Unit) {
         ) {
             Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = CameraColors.Amber, modifier = Modifier.size(42.dp))
             Spacer(Modifier.height(14.dp))
-            Text(pages[page].first, color = CameraColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(10.dp))
-            Text(pages[page].second, color = CameraColors.TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center, lineHeight = 21.sp)
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
-                repeat(3) { i ->
-                    Column(
-                        modifier = Modifier
-                            .padding(horizontal = 4.dp)
-                            .size(if (i == page) 10.dp else 7.dp)
-                            .background(if (i == page) CameraColors.Amber else CameraColors.TextMuted, RoundedCornerShape(50))
-                    ) {}
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(pages.size) {
+                        val threshold = 56.dp.toPx()
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragAccum = 0f },
+                            onDragEnd = {
+                                if (dragAccum <= -threshold && page < pages.lastIndex) page++
+                                else if (dragAccum >= threshold && page > 0) page--
+                                dragAccum = 0f
+                            },
+                            onDragCancel = { dragAccum = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragAccum += dragAmount
+                            }
+                        )
+                    }
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(pages[page].first, color = CameraColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(10.dp))
+                    Text(pages[page].second, color = CameraColors.TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center, lineHeight = 21.sp)
                 }
             }
             Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+                repeat(pages.size) { i ->
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable { page = i },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (i == page) 10.dp else 7.dp)
+                                .background(if (i == page) CameraColors.Amber else CameraColors.TextMuted, RoundedCornerShape(50))
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             Button(
                 onClick = {
                     if (page < pages.lastIndex) page++ else onFinish()

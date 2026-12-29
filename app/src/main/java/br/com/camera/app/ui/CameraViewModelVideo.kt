@@ -188,7 +188,6 @@ import kotlin.math.roundToInt
         }
         val next = !cur.settings.videoMuted
         updateSettings(cur.settings.copy(videoMuted = next))
-        _state.update { it.copy(isVideoMuted = next) }
         showToast(if (next) "Vídeo sem áudio (mudo)" else "Vídeo com áudio")
     }
 
