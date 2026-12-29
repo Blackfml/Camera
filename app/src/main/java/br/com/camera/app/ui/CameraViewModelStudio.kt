@@ -79,6 +79,7 @@ import br.com.camera.app.processing.MultiFrameProcessor
 import br.com.camera.app.processing.RecipeHistory
 import br.com.camera.app.processing.MediaStoreHelper
 import br.com.camera.app.processing.PhotoEvaluator
+import br.com.camera.app.processing.PortraitBlurProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -185,6 +186,9 @@ import kotlin.math.roundToInt
     internal fun CameraViewModel.openStudioFromRaw(rawPath: String, processedUri: Uri, recipeUsed: EnhancementRecipe, presetUsed: PhotoPreset?) {
         studioRenderJob?.cancel()
         studioAutoSaveJob?.cancel()
+        val knownFaceCount = _state.value.let { st ->
+            if (st.studioSourceUri == processedUri) st.studioFaceCount else 0
+        }
         resetStudioHistory(recipeUsed)
         studioLut = null
         cleanupOldStudioOriginals(getApplication<Application>().cacheDir, rawPath)
@@ -214,10 +218,10 @@ import kotlin.math.roundToInt
                 withContext(Dispatchers.Main) { openStudioForUri(processedUri) }
                 return@launch
             }
-            val analysis = ImageEnhancer.analyzeBitmap(rawPreview)
+            val faceCount = knownFaceCount.takeIf { it > 0 } ?: PortraitBlurProcessor.detectFaceCount(rawPreview)
+            val analysis = ImageEnhancer.analyzeBitmap(rawPreview, faceCount)
             val evaluation = PhotoEvaluator.evaluate(rawPreview, analysis)
             val variations = ImageEnhancer.buildAutoVariations(analysis, recipeUsed.portraitFx)
-            val faceCount = 0
             val variationThumbs = buildVariationThumbs(rawPreview, variations, faceCount)
             val edited = ImageEnhancer.applyRecipe(rawPreview, recipeUsed, faceCount = faceCount)
             withContext(Dispatchers.Main) {
@@ -250,6 +254,13 @@ import kotlin.math.roundToInt
     internal fun CameraViewModel.openStudioForUri(uri: Uri) {
         studioRenderJob?.cancel()
         studioAutoSaveJob?.cancel()
+        val ctx = getApplication<Application>()
+        val initial = _state.value
+        val memoryFx = when {
+            initial.studioSourceUri == uri || initial.studioAutoSaveUri == uri -> initial.studioRecipe.portraitFx
+            lastOriginalForUri == uri -> lastCaptureRecipe?.portraitFx ?: 0
+            else -> 0
+        }
         resetStudioHistory(EnhancementRecipe())
         studioLut = null
         _state.update {
@@ -264,6 +275,7 @@ import kotlin.math.roundToInt
                 studioWbPicking = false,
                 studioAutoSaveUri = null,
                 studioOriginalPath = null,
+                studioFaceCount = 0,
                 studioVariations = emptyList(),
                 studioVariationThumbs = emptyMap(),
                 studioCropRatio = null,
@@ -273,12 +285,12 @@ import kotlin.math.roundToInt
                 studioStraightenDegrees = 0f,
                 studioLutName = null,
                 studioHistogram = null,
-                studioResolution = MediaStoreHelper.resolutionFromUri(getApplication(), uri) ?: "-",
+                studioResolution = MediaStoreHelper.resolutionFromUri(ctx, uri) ?: "-",
                 studioExif = emptyList()
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val loaded = MediaStoreHelper.loadSampledBitmap(getApplication(), uri, maxDim = 1440)
+            val loaded = MediaStoreHelper.loadSampledBitmap(ctx, uri, maxDim = 1440)
             if (loaded == null) {
                 withContext(Dispatchers.Main) {
                     _state.update { it.copy(isStudioWorking = false, screen = AppScreen.CAMERA) }
@@ -286,19 +298,24 @@ import kotlin.math.roundToInt
                 }
                 return@launch
             }
-            val analysis = ImageEnhancer.analyzeBitmap(loaded)
+            val description = MediaStoreHelper.readDescription(ctx, uri)
+            val restoredFx = MediaStoreHelper.portraitFxFromDescription(description)
+                .takeIf { it > 0 } ?: memoryFx.coerceIn(0, 16)
+            val recipe = EnhancementRecipe(portraitFx = restoredFx)
+            val faceCount = PortraitBlurProcessor.detectFaceCount(loaded)
+            val analysis = ImageEnhancer.analyzeBitmap(loaded, faceCount)
             val evaluation = PhotoEvaluator.evaluate(loaded, analysis)
-            val variations = ImageEnhancer.buildAutoVariations(analysis)
-            val variationThumbs = buildVariationThumbs(loaded, variations)
+            val variations = ImageEnhancer.buildAutoVariations(analysis, restoredFx)
+            val variationThumbs = buildVariationThumbs(loaded, variations, faceCount)
             val initialEdited = loaded.copy(Bitmap.Config.ARGB_8888, false)
             withContext(Dispatchers.Main) {
-                resetStudioHistory(EnhancementRecipe())
+                resetStudioHistory(recipe)
                 _state.update {
                     it.copy(
                         isStudioWorking = false,
                         studioOriginalBitmap = loaded,
                         studioEditedBitmap = initialEdited,
-                        studioRecipe = EnhancementRecipe(),
+                        studioRecipe = recipe,
                         studioPreset = null,
                         studioEvaluation = evaluation,
                         studioVariations = variations,
@@ -312,7 +329,7 @@ import kotlin.math.roundToInt
                         studioLiveScore = evaluation.score,
                         studioAutoBaseRecipe = null,
                         studioAutoIntensity = 0f,
-                        studioFaceCount = 0
+                        studioFaceCount = faceCount
                     )
                 }
             }
@@ -646,7 +663,10 @@ import kotlin.math.roundToInt
                     quality = cur.settings.jpegQuality,
                     exifSourcePath = cur.studioOriginalPath,
                     exifSourceUri = cur.studioSourceUri,
-                    description = "camera | Exportação social ${"%.2f".format(ratio)}:1"
+                    description = MediaStoreHelper.withPortraitFxMarker(
+                        "camera | Exportação social ${"%.2f".format(ratio)}:1",
+                        cur.studioRecipe.portraitFx
+                    )
                 )
                 val thumb = if (uri != null) Bitmap.createScaledBitmap(
                     processed,
@@ -997,7 +1017,10 @@ import kotlin.math.roundToInt
         val metaScene = cur.studioSceneLabel.ifBlank { "Cena" }
         val metaStyle = cur.studioPreset?.label ?: "Personalizado"
         val metaScore = cur.studioEvaluation?.score ?: cur.studioScore
-        val metaDescription = "camera | $metaStyle | $metaScene | score:$metaScore"
+        val metaDescription = MediaStoreHelper.withPortraitFxMarker(
+            "camera | $metaStyle | $metaScene | score:$metaScore",
+            cur.studioRecipe.portraitFx
+        )
         val originalPath = cur.studioOriginalPath
 
         val result = withContext(Dispatchers.IO) {
@@ -1065,7 +1088,10 @@ import kotlin.math.roundToInt
         val metaScene = cur.studioSceneLabel.ifBlank { "Cena" }
         val metaStyle = cur.studioPreset?.label ?: "Personalizado"
         val metaScore = cur.studioEvaluation?.score ?: cur.studioScore
-        val metaDescription = "camera | $metaStyle | $metaScene | score:$metaScore"
+        val metaDescription = MediaStoreHelper.withPortraitFxMarker(
+            "camera | $metaStyle | $metaScene | score:$metaScore",
+            cur.studioRecipe.portraitFx
+        )
         _state.update { it.copy(isStudioWorking = true) }
 
         viewModelScope.launch(Dispatchers.IO) {

@@ -50,6 +50,33 @@ object PortraitBlurProcessor {
         Segmentation.getClient(options)
     }
 
+    fun detectFaceCount(bitmap: Bitmap, maxFaces: Int = 5): Int {
+        if (bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 32) return 0
+        return runCatching {
+            val maxDim = max(bitmap.width, bitmap.height)
+            val scale = min(1f, 640f / maxDim)
+            val sw = ((bitmap.width * scale).roundToInt().coerceAtLeast(32) and -2)
+            val sh = ((bitmap.height * scale).roundToInt().coerceAtLeast(32) and -2)
+            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, sw, sh, true) else bitmap
+            var rgb565: Bitmap? = null
+            try {
+                rgb565 = if (scaled.config == Bitmap.Config.RGB_565) {
+                    scaled
+                } else {
+                    scaled.copy(Bitmap.Config.RGB_565, false)
+                }
+                if (rgb565 == null || rgb565.width < 1 || rgb565.height < 1) return@runCatching 0
+                val count = maxFaces.coerceAtLeast(1)
+                val detector = android.media.FaceDetector(rgb565.width, rgb565.height, count)
+                val faces = arrayOfNulls<android.media.FaceDetector.Face>(count)
+                detector.findFaces(rgb565, faces).coerceIn(0, faces.size)
+            } finally {
+                if (rgb565 != null && rgb565 !== scaled && !rgb565.isRecycled) rgb565.recycle()
+                if (scaled !== bitmap && !scaled.isRecycled) scaled.recycle()
+            }
+        }.getOrDefault(0)
+    }
+
     fun apply(
         bitmap: Bitmap,
         fx: Int,

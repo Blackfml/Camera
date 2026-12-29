@@ -112,4 +112,31 @@ class ExtraFeaturesTest {
         assertEquals("-", MediaStoreHelper.resolutionLabel(0, 3060))
         assertEquals("-", MediaStoreHelper.resolutionLabel(4080, 0))
     }
+
+    @Test fun portraitFacePreservesPriorityScenes() {
+        assertEquals(SceneType.PORTRAIT, sceneWithPortrait(SceneType.BALANCED, 1))
+        assertEquals(SceneType.PORTRAIT, sceneWithPortrait(SceneType.LANDSCAPE, 2))
+        assertEquals(SceneType.LOW_LIGHT, sceneWithPortrait(SceneType.LOW_LIGHT, 1))
+        assertEquals(SceneType.BACKLIGHT, sceneWithPortrait(SceneType.BACKLIGHT, 1))
+        assertEquals(SceneType.SUNSET, sceneWithPortrait(SceneType.SUNSET, 1))
+        assertEquals(SceneType.LOW_LIGHT, sceneWithPortrait(SceneType.LOW_LIGHT, 0))
+        assertEquals(SceneType.BALANCED, sceneWithPortrait(SceneType.BALANCED, 0))
+    }
+
+    @Test fun portraitFxMarkerRoundTripsAndReplacesOldValue() {
+        assertEquals(0, MediaStoreHelper.portraitFxFromDescription(null))
+        assertEquals(0, MediaStoreHelper.portraitFxFromDescription("camera | Auto IA | Cena"))
+        val marked = MediaStoreHelper.withPortraitFxMarker("camera | Retrato | score:80", 12)
+        assertEquals("camera | Retrato | score:80 | fx:12", marked)
+        assertEquals(12, MediaStoreHelper.portraitFxFromDescription(marked))
+        assertEquals(16, MediaStoreHelper.portraitFxFromDescription("camera | fx:99"))
+        assertEquals(
+            "camera | Retrato | score:80 | fx:5",
+            MediaStoreHelper.withPortraitFxMarker(marked, 5)
+        )
+        assertEquals(
+            "camera | Retrato | score:80",
+            MediaStoreHelper.withPortraitFxMarker(marked, 0)
+        )
+    }
 }

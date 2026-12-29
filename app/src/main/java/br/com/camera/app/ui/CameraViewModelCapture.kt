@@ -209,7 +209,8 @@ import kotlin.math.roundToInt
                             val savedRaw = MediaStoreHelper.saveRawFileToGallery(
                                 ctx,
                                 rawFile,
-                                "RAW_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.dng"
+                                "RAW_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.dng",
+                                description = "camera | RAW"
                             )
                             rawFile.delete()
                             if (savedRaw != null) withContext(Dispatchers.Main) { showToast("RAW/DNG salvo em Pictures/camera/RAW") }
@@ -409,7 +410,7 @@ import kotlin.math.roundToInt
                 var originalUri: Uri? = null
                 if (snapshot.settings.saveOriginalToo) {
                     val origName = MediaStoreHelper.generateFileName("ORIG")
-                    originalUri = MediaStoreHelper.saveJpegFileToGallery(ctx, tempFile, origName)
+                    originalUri = MediaStoreHelper.saveJpegFileToGallery(ctx, tempFile, origName, "camera | Original")
                 }
 
                 val finalUri: Uri?
@@ -550,24 +551,7 @@ import kotlin.math.roundToInt
                             shutterSec = exifShutterSec,
                             fromExtensionHdrNight = fromExtensionHdrNight
                         )
-                        val baseRecipe = if (snapshot.selectedPreset == PhotoPreset.AUTO_AI &&
-                            snapshot.settings.smartPostProcess
-                        ) {
-                            val previewRecipe = snapshot.autoAiPreviewRecipe
-                            val tuned = br.com.camera.app.processing.IsoTuning.applyToRecipe(
-                                noiseReduction = previewRecipe.noiseReduction,
-                                sharpness = previewRecipe.sharpness,
-                                iso = exifIso,
-                                shutterSec = exifShutterSec,
-                                fromExtensionHdrNight = fromExtensionHdrNight
-                            )
-                            previewRecipe.copy(
-                                noiseReduction = tuned.noiseReduction,
-                                sharpness = tuned.sharpness
-                            )
-                        } else {
-                            computedRecipe
-                        }
+                        val baseRecipe = computedRecipe
                         // Portrait mode: bake adjustable DSLR-like background blur (FX 0..16)
                         val recipe = when {
                             isFip -> snapshot.settings.fipStyle.previewRecipe()
@@ -621,7 +605,10 @@ import kotlin.math.roundToInt
                             displayName = fileName,
                             quality = snapshot.settings.jpegQuality,
                             exifSourcePath = tempFile.absolutePath,
-                            description = "camera | ${if (isFip) "FIP ${snapshot.settings.fipStyle.label}" else snapshot.selectedPreset.label} | ${captureAnalysis.scene.label} | score:${captureEval.score} | $captureResolution"
+                            description = MediaStoreHelper.withPortraitFxMarker(
+                                "camera | ${if (isFip) "FIP ${snapshot.settings.fipStyle.label}" else snapshot.selectedPreset.label} | ${captureAnalysis.scene.label} | score:${captureEval.score} | $captureResolution",
+                                recipe.portraitFx
+                            )
                         )
 
                         finalThumb = if (finalUri != null) Bitmap.createScaledBitmap(
@@ -696,7 +683,12 @@ import kotlin.math.roundToInt
                         oriented.recycle()
                         fipOriginalBase?.takeIf { it !== oriented && it !== enhanced }?.recycle()
                     } else {
-                        finalUri = MediaStoreHelper.saveJpegFileToGallery(ctx, tempFile, MediaStoreHelper.generateFileName())
+                        finalUri = MediaStoreHelper.saveJpegFileToGallery(
+                            ctx,
+                            tempFile,
+                            MediaStoreHelper.generateFileName(),
+                            "camera | ${snapshot.selectedPreset.label}"
+                        )
                         finalThumb = null
                         lastOriginalPath = null
                         lastOriginalForUri = null
@@ -705,7 +697,10 @@ import kotlin.math.roundToInt
                     }
                 } else {
                     finalUri = originalUri ?: MediaStoreHelper.saveJpegFileToGallery(
-                        ctx, tempFile, MediaStoreHelper.generateFileName()
+                        ctx,
+                        tempFile,
+                        MediaStoreHelper.generateFileName(),
+                        "camera | ${snapshot.selectedPreset.label}"
                     )
                     finalThumb = finalUri?.let { MediaStoreHelper.loadSampledBitmap(ctx, it, 180) }
                     lastOriginalPath = null

@@ -701,11 +701,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } else if (now - lastAutoPreviewMs >= 700L || analysis.scene != lastAutoPreviewScene) {
             lastAutoPreviewMs = now
             lastAutoPreviewScene = analysis.scene
-            val hardwareEv = if (!cur.manualEvOverride && cur.settings.smartAutoEv &&
-                !cur.manual.focusLocked
-            ) {
-                cur.manual.evIndex * cur.manual.evStep
-            } else 0f
+            val hardwareEv = cur.manual.evIndex * cur.manual.evStep
             ImageEnhancer.buildSmartRecipe(
                 preset = PhotoPreset.AUTO_AI,
                 analysis = analysis,

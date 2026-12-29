@@ -253,9 +253,19 @@ import kotlin.math.roundToInt
                             )
                             mirrored.recycle()
                             u
-                        } else MediaStoreHelper.saveJpegFileToGallery(ctx, file, MediaStoreHelper.generateFileName("VIDEO_SNAP"))
+                        } else MediaStoreHelper.saveJpegFileToGallery(
+                            ctx,
+                            file,
+                            MediaStoreHelper.generateFileName("VIDEO_SNAP"),
+                            "camera | Vídeo | Snapshot"
+                        )
                     } else {
-                        MediaStoreHelper.saveJpegFileToGallery(ctx, file, MediaStoreHelper.generateFileName("VIDEO_SNAP"))
+                        MediaStoreHelper.saveJpegFileToGallery(
+                            ctx,
+                            file,
+                            MediaStoreHelper.generateFileName("VIDEO_SNAP"),
+                            "camera | Vídeo | Snapshot"
+                        )
                     }
                     file.delete()
                     uri

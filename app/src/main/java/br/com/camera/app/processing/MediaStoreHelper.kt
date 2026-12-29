@@ -20,6 +20,47 @@ import java.util.Locale
 
 object MediaStoreHelper {
 
+    private val portraitFxMarkerRegex = Regex("""\s*\|\s*fx:\d+""")
+    private val portraitFxValueRegex = Regex("""(?:^|\|)\s*fx:(\d+)""")
+
+    fun portraitFxFromDescription(description: String?): Int {
+        if (description.isNullOrBlank()) return 0
+        return portraitFxValueRegex.find(description)?.groupValues?.getOrNull(1)
+            ?.toIntOrNull()?.coerceIn(0, 16) ?: 0
+    }
+
+    fun withPortraitFxMarker(description: String, portraitFx: Int): String {
+        val clean = description.replace(portraitFxMarkerRegex, "").trimEnd()
+        val fx = portraitFx.coerceIn(0, 16)
+        return when {
+            fx <= 0 -> clean
+            clean.isEmpty() -> "fx:$fx"
+            else -> "$clean | fx:$fx"
+        }
+    }
+
+    fun readDescription(context: Context, uri: Uri): String? {
+        val column = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.Images.Media.DESCRIPTION),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull()
+        } else null
+        if (!column.isNullOrBlank()) return column
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                ExifInterface(input).getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION)
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
     fun resolutionLabel(width: Int, height: Int): String {
         if (width <= 0 || height <= 0) return "-"
         val mp = (width.toLong() * height.toLong()) / 1_000_000.0
@@ -49,15 +90,25 @@ object MediaStoreHelper {
     fun saveJpegFileToGallery(
         context: Context,
         sourceFile: File,
-        displayName: String
+        displayName: String,
+        description: String? = null
     ): Uri? {
         val resolver = context.contentResolver
+        val desc = description?.trim()?.takeIf { it.isNotEmpty() }
+        if (desc != null) {
+            runCatching {
+                val exif = ExifInterface(sourceFile.absolutePath)
+                exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, desc)
+                exif.saveAttributes()
+            }
+        }
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/camera")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
+                if (desc != null) put(MediaStore.Images.Media.DESCRIPTION, desc)
             }
         }
 
@@ -71,6 +122,7 @@ object MediaStoreHelper {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                if (desc != null) values.put(MediaStore.Images.Media.DESCRIPTION, desc)
                 resolver.update(uri, values, null, null)
             }
             uri
@@ -105,7 +157,7 @@ object MediaStoreHelper {
             } else {
                 ImageEnhancer.writeDescription(tempFile.absolutePath, description)
             }
-            saveJpegFileToGallery(context, tempFile, displayName)
+            saveJpegFileToGallery(context, tempFile, displayName, description)
         } finally {
             tempFile.delete()
             uriExifCopy?.delete()
@@ -210,6 +262,16 @@ object MediaStoreHelper {
                 }
                 throw t
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                    context.contentResolver.update(
+                        uri,
+                        ContentValues().apply { put(MediaStore.Images.Media.DESCRIPTION, desc) },
+                        null,
+                        null
+                    )
+                }
+            }
             true
         }.getOrDefault(false).also {
             tempFile.delete()
@@ -286,14 +348,21 @@ object MediaStoreHelper {
         }.getOrNull()
     }
 
-    fun saveRawFileToGallery(context: android.content.Context, file: java.io.File, displayName: String): android.net.Uri? {
+    fun saveRawFileToGallery(
+        context: android.content.Context,
+        file: java.io.File,
+        displayName: String,
+        description: String? = null
+    ): android.net.Uri? {
         val resolver = context.contentResolver
+        val desc = description?.trim()?.takeIf { it.isNotEmpty() }
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, displayName)
             put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/camera/RAW")
                 put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                if (desc != null) put(android.provider.MediaStore.Images.Media.DESCRIPTION, desc)
             }
         }
         val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
@@ -306,6 +375,7 @@ object MediaStoreHelper {
                     uri,
                     android.content.ContentValues().apply {
                         put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                        if (desc != null) put(android.provider.MediaStore.Images.Media.DESCRIPTION, desc)
                     },
                     null,
                     null

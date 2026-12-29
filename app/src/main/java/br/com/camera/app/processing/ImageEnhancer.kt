@@ -22,6 +22,14 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+internal fun sceneWithPortrait(scene: SceneType, faceCount: Int): SceneType {
+    if (faceCount <= 0) return scene
+    return when (scene) {
+        SceneType.LOW_LIGHT, SceneType.BACKLIGHT, SceneType.SUNSET -> scene
+        else -> SceneType.PORTRAIT
+    }
+}
+
 /**
  * Fast, memory-safe pixel enhancement engine tuned for MediaTek Helio G99-Ultra.
  * Uses precomputed LUTs + row-buffered sharpening so 12.5MP photos process smoothly
@@ -1258,7 +1266,7 @@ object ImageEnhancer {
             upperBlueScore = upperBlueScore,
             sharpnessMetric = sharp,
             histogram = hist,
-            scene = if (faceCount > 0) SceneType.PORTRAIT else scene,
+            scene = sceneWithPortrait(scene, faceCount),
             faceCount = faceCount
         )
     }
