@@ -19,6 +19,7 @@ data class LevelState(
 
 class LevelSensor(
     context: Context,
+    private val isRecording: () -> Boolean = { false },
     private val onUpdate: (LevelState) -> Unit
 ) : SensorEventListener {
 
@@ -70,7 +71,8 @@ class LevelSensor(
         smoothedPitch = smoothedPitch * 0.82f + rawPitch * 0.18f
 
         val now = System.currentTimeMillis()
-        if (now - lastEmitMs >= 55L) { // ~18fps smooth HUD updates, negligible CPU on Helio G99
+        val minIntervalMs = if (isRecording()) 200L else 55L
+        if (now - lastEmitMs >= minIntervalMs) { // ~18fps smooth HUD updates, negligible CPU on Helio G99
             lastEmitMs = now
             onUpdate(
                 LevelState(

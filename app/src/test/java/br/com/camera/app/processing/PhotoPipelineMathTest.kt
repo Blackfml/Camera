@@ -71,10 +71,12 @@ class PhotoPipelineMathTest {
         val gate = VideoStatusUiGate()
         assertNotNull(gate.offer(1000L, 0L, false, 0f))
         assertEquals(null, gate.offer(1050L, 150_000_000L, false, 0f))
+        assertEquals(null, gate.offer(1150L, 150_000_000L, false, 0f))
         assertEquals(1000L, gate.offer(1200L, 1_100_000_000L, false, 0f)?.elapsedMs)
         assertNotNull(gate.offer(1400L, 1_100_000_000L, true, -20f))
         assertEquals(null, gate.offer(1600L, 1_100_000_000L, true, -21f))
-        assertNotNull(gate.offer(1800L, 1_100_000_000L, true, -25f))
+        assertEquals(null, gate.offer(1800L, 1_100_000_000L, true, -25f))
+        assertEquals(-25f, gate.offer(1900L, 1_100_000_000L, true, -25f)?.audioDb)
     }
 
     @Test

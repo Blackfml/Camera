@@ -160,7 +160,10 @@ import kotlin.math.roundToInt
         _state.update { it.copy(videoFps = chosen) }
         updateSettings(cur.settings.copy(videoFps = chosen))
         if (cur.mode == CameraMode.VIDEO) rebindCamera()
-        showToast("Vídeo: ${_state.value.videoQuality.shortLabel} @ ${chosen} fps")
+        showToast(
+            "Vídeo: ${_state.value.videoQuality.shortLabel} @ ${chosen} fps" +
+                if (chosen >= 60) " (sem estabilização eletrônica)" else ""
+        )
     }
 
     internal fun CameraViewModel.cycleVideoStabilization() {
@@ -329,16 +332,12 @@ import kotlin.math.roundToInt
 
     internal fun CameraViewModel.configureExternalMicRoute() {
         if (!externalMicIsBluetooth) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
         runCatching {
             val am = getApplication<Application>().getSystemService(AudioManager::class.java) ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val device = externalMicDevice ?: return
-                if (am.setCommunicationDevice(device)) externalMicRouteActive = true
-            } else {
-                @Suppress("DEPRECATION")
-                am.startBluetoothSco()
-                externalMicRouteActive = true
-            }
+            @Suppress("DEPRECATION")
+            am.startBluetoothSco()
+            externalMicRouteActive = true
         }
     }
 
@@ -347,9 +346,7 @@ import kotlin.math.roundToInt
         externalMicRouteActive = false
         runCatching {
             val am = getApplication<Application>().getSystemService(AudioManager::class.java) ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                am.clearCommunicationDevice()
-            } else {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 @Suppress("DEPRECATION")
                 am.stopBluetoothSco()
             }
@@ -361,24 +358,24 @@ import kotlin.math.roundToInt
 
     internal fun CameraViewModel.beginThermalMonitoring() {
         thermalMonitorJob?.cancel()
+        thermalHysteresis.reset()
         thermalMonitorJob = viewModelScope.launch(Dispatchers.Default) {
             while (isActive) {
                 delay(5000L)
                 val st = _state.value
                 if (!st.isRecording && !st.isTimelapseEncoding) break
                 val pm = getApplication<Application>().getSystemService(PowerManager::class.java)
-                val status = ThermalGuard.status(pm)
+                val status = thermalHysteresis.offer(ThermalGuard.status(pm))
                 val warning = ThermalGuard.message(status)
-                if (!ThermalGuard.allowsHighLoad(status)) {
+                if (status >= ThermalGuard.LEVEL_MODERATE) {
                     if (warning != null && warning != lastThermalWarning) {
                         lastThermalWarning = warning
                         _state.update { it.copy(thermalWarning = warning) }
                         withContext(Dispatchers.Main) { showToast(warning) }
                     }
-                    if (st.isRecording && !st.isTimelapseActive && !st.isRecordingPaused &&
-                        isHighThermalLoad(st)
+                    if (ThermalGuard.requiresAbort(status) && st.isRecording && !st.isTimelapseActive &&
+                        !st.isRecordingPaused && isHighThermalLoad(st)
                     ) {
-                        // Stop the current clip safely and downgrade after Finalize.
                         pendingThermalDowngrade = true
                         videoStopRequested = true
                         withContext(Dispatchers.Main) { cameraController.stopRecording() }
@@ -444,6 +441,10 @@ import kotlin.math.roundToInt
     internal fun CameraViewModel.startTimelapseRecording() {
         val st = _state.value
         if (st.isRecording || st.isTimelapseEncoding || st.timelapseInterval == TimelapseInterval.OFF) return
+        if (st.mode == CameraMode.VIDEO) {
+            showToast("Timelapse não disponível no modo vídeo")
+            return
+        }
         val ctx = getApplication<Application>()
         val dir = File(ctx.cacheDir, "timelapse_${System.currentTimeMillis()}").apply { mkdirs() }
         timelapseFramesDir = dir
@@ -471,6 +472,10 @@ import kotlin.math.roundToInt
                     cameraController.takePhotoToFile(raw, { got.complete(true) }, { got.complete(false) })
                 }
                 val ok = runCatching { got.await() }.getOrDefault(false)
+                if (!ok) {
+                    raw.delete()
+                    break
+                }
                 if (ok) {
                     runCatching {
                         val bounds = android.graphics.BitmapFactory.Options().apply {
@@ -510,6 +515,20 @@ import kotlin.math.roundToInt
                 }
                 val spent = System.currentTimeMillis() - (start + idx * intervalMs + pausedTotalMs)
                 if (spent < intervalMs) delay(intervalMs - spent)
+            }
+            if (isActive && timelapseActive) {
+                timelapseActive = false
+                _state.update {
+                    it.copy(
+                        isRecording = false,
+                        isTimelapseActive = false,
+                        isRecordingPaused = false
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    showToast("Falha ao capturar quadro do timelapse")
+                    updateHandsFree()
+                }
             }
         }
         beginThermalMonitoring()
@@ -597,15 +616,22 @@ import kotlin.math.roundToInt
         ) == PackageManager.PERMISSION_GRANTED
         val withAudio = micPermission && !st.settings.videoMuted
 
-        // Thermal guard: when the SoC is already warm, do not start a 60fps/4K encode.
         val thermal = ThermalGuard.status(runCatching { ctx.getSystemService(PowerManager::class.java) }.getOrNull())
-        if (!ThermalGuard.allowsHighLoad(thermal)) {
-            val warning = ThermalGuard.message(thermal) ?: "Aparelho aquecido: prefira 30fps"
+        if (thermal >= ThermalGuard.LEVEL_SEVERE && isHighThermalLoad(st)) {
+            val warning = ThermalGuard.message(thermal) ?: "Aparelho muito quente: use 30fps/FHD"
             _state.update { it.copy(thermalWarning = warning) }
-            if (isHighThermalLoad(st)) {
-                showToast("Aparelho aquecido: use 30fps/FHD antes de gravar")
+            showToast("Aparelho muito quente: use 30fps/FHD antes de gravar")
+            return
+        }
+        if (thermal >= ThermalGuard.LEVEL_MODERATE) {
+            val warning = ThermalGuard.message(thermal) ?: "Aparelho aquecendo: reduza para 30fps/FHD se continuar"
+            _state.update { it.copy(thermalWarning = warning) }
+            if (isRetry && isHighThermalLoad(st)) {
+                pendingThermalDowngrade = true
+                applyPendingThermalDowngradeIfNeeded()
                 return
             }
+            showToast(warning)
         } else {
             lastThermalWarning = null
             _state.update { it.copy(thermalWarning = null) }
@@ -712,6 +738,10 @@ import kotlin.math.roundToInt
                         videoAudioDb = -90f
                     )
                 }
+                val finalOutputUri = event.outputResults.outputUri
+                if (finalOutputUri != Uri.EMPTY) {
+                    cameraController.logRecordedVideoFps(finalOutputUri)
+                }
                 if (event.hasError()) {
                     val retryable = event.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE ||
                         event.error == VideoRecordEvent.Finalize.ERROR_ENCODING_FAILED ||
@@ -719,6 +749,15 @@ import kotlin.math.roundToInt
                         event.error == VideoRecordEvent.Finalize.ERROR_UNKNOWN
                     if (!stopRequested && retryable && videoRetryAttempt < 1) {
                         videoRetryAttempt++
+                        val pm = runCatching {
+                            getApplication<Application>().getSystemService(PowerManager::class.java)
+                        }.getOrNull()
+                        if (ThermalGuard.status(pm) >= ThermalGuard.LEVEL_MODERATE &&
+                            isHighThermalLoad(_state.value)
+                        ) {
+                            pendingThermalDowngrade = true
+                        }
+                        applyPendingThermalDowngradeIfNeeded()
                         showToast("Falha na gravação; tentando novamente…")
                         videoRetryJob?.cancel()
                         videoRetryJob = viewModelScope.launch {
@@ -748,7 +787,7 @@ import kotlin.math.roundToInt
                 } else {
                     videoRetryAttempt = 0
                     applyPendingThermalDowngradeIfNeeded()
-                    val uri = event.outputResults.outputUri
+                    val uri = finalOutputUri
                     if (uri != Uri.EMPTY) {
                         val useHevc = _state.value.videoCodec == VideoCodec.HEVC && cameraController.isHevcEncoderAvailable()
                         if (useHevc) showToast("Convertendo vídeo para H.265/HEVC…") else showToast("Vídeo salvo em Movies/camera (Filmes)")

@@ -30,11 +30,13 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
+import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
 import br.com.camera.app.processing.ThermalGuard
+import br.com.camera.app.processing.ThermalGuardHysteresis
 import br.com.camera.app.processing.TimelapseEncoder
 import br.com.camera.app.processing.HevcTranscoder
 import br.com.camera.app.model.TimelapseInterval
@@ -112,6 +114,7 @@ enum class AppScreen {
     TIPS_LIBRARY
 }
 
+@Immutable
 data class CameraUiState(
     val screen: AppScreen = AppScreen.CAMERA,
     val isCameraReady: Boolean = false,
@@ -228,7 +231,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         onFaces = { faces -> handleTrackedFaces(faces) }
     )
 
-    internal val levelSensor = LevelSensor(application) { levelState ->
+    internal val levelSensor = LevelSensor(
+        application,
+        isRecording = { _state.value.isRecording }
+    ) { levelState ->
         _state.update { current ->
             current.copy(level = levelState)
         }
@@ -298,6 +304,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal var videoStopRequested = false
     internal var pendingThermalDowngrade = false
     internal var lastThermalWarning: String? = null
+    internal var thermalHysteresis = ThermalGuardHysteresis()
     internal val studioSaveMutex = Mutex()
     internal var shutterSoundPlayer: MediaActionSound? = null
     internal var lastPortraitWarnMs = 0L
@@ -388,7 +395,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         // FPS capability belongs to the lens, not to the current mode. Settings can be
         // opened while taking photos, so always expose the real list for the active lens.
-        val rawSupportedFps = cameraController.getSupportedVideoFps(st.lensFacing)
+        val rawSupportedFps = cameraController.getSupportedVideoFps(st.lensFacing, effectiveVq)
         val supportedFps = if (st.lensFacing in unsupported60Lenses) {
             rawSupportedFps.filter { it < 60 }.ifEmpty { listOf(30) }
         } else {

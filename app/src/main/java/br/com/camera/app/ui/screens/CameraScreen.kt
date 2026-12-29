@@ -6,12 +6,8 @@ import br.com.camera.app.ui.*
 import androidx.activity.compose.BackHandler
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -84,7 +80,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
@@ -1242,16 +1237,6 @@ private fun RecordingPill(
     thermalWarning: String?,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "recBlink")
-    val dotAlpha by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 700),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "recDotAlpha"
-    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -1263,7 +1248,6 @@ private fun RecordingPill(
         Box(
             modifier = Modifier
                 .size(9.dp)
-                .alpha(if (paused) 1f else dotAlpha)
                 .clip(CircleShape)
                 .background(if (paused) CameraColors.Amber else accent)
         )
