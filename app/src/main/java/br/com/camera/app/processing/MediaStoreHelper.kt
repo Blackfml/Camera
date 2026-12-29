@@ -180,30 +180,40 @@ object MediaStoreHelper {
         description: String? = null
     ): Boolean {
         val tempFile = File.createTempFile("overwrite_", ".jpg", context.cacheDir)
-        var oldExifFile: File? = null
+        var backupFile: File? = null
         return runCatching {
             FileOutputStream(tempFile).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(85, 100), out)
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(85, 100), out)) {
+                    error("Falha ao comprimir JPEG")
+                }
             }
+            if (tempFile.length() <= 0L) error("JPEG temporário vazio")
+            val backup = exportUriToTemp(context, uri)
+                ?: error("Não foi possível fazer backup da imagem original")
+            backupFile = backup
             val hasExplicitSource = !exifSourcePath.isNullOrBlank() && File(exifSourcePath).exists()
-            val metadataSource = when {
-                hasExplicitSource -> exifSourcePath!!
-                // Preserve metadata already stored in the gallery item before overwriting it.
-                else -> exportUriToTemp(context, uri).also { oldExifFile = it }?.absolutePath
-            }
+            val metadataSource = if (hasExplicitSource) exifSourcePath!! else backup.absolutePath
             val desc = description ?: "camera"
-            if (metadataSource != null) {
-                ImageEnhancer.copyExif(metadataSource, tempFile.absolutePath, desc)
-            } else {
-                ImageEnhancer.writeDescription(tempFile.absolutePath, desc)
+            ImageEnhancer.copyExif(metadataSource, tempFile.absolutePath, desc)
+            if (tempFile.length() <= 0L) error("JPEG temporário vazio")
+            val output = context.contentResolver.openOutputStream(uri, "wt")
+                ?: error("openOutputStream retornou null")
+            try {
+                output.use { out ->
+                    FileInputStream(tempFile).use { input -> input.copyTo(out) }
+                }
+            } catch (t: Throwable) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        FileInputStream(backup).use { input -> input.copyTo(out) }
+                    } ?: error("openOutputStream retornou null ao restaurar")
+                }
+                throw t
             }
-            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                FileInputStream(tempFile).use { input -> input.copyTo(out) }
-            } ?: error("openOutputStream retornou null")
             true
         }.getOrDefault(false).also {
             tempFile.delete()
-            oldExifFile?.delete()
+            backupFile?.delete()
         }
     }
 

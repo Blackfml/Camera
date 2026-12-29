@@ -559,14 +559,27 @@ import kotlin.math.roundToInt
                 val encoded = TimelapseEncoder.encode(frames, tmp)
                 if (!encoded) { tmp.delete(); return@withContext false }
                 runCatching {
+                    val resolver = ctx.contentResolver
                     val values = ContentValues().apply {
                         put(MediaStore.Video.Media.DISPLAY_NAME, "TIMELAPSE_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4")
                         put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/camera")
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/camera")
+                            put(MediaStore.Video.Media.IS_PENDING, 1)
+                        }
                     }
-                    val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
-                    ctx.contentResolver.openOutputStream(uri)?.use { out -> tmp.inputStream().use { it.copyTo(out) } }
-                        ?: error("openOutputStream retornou null")
+                    val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+                    try {
+                        val output = resolver.openOutputStream(uri) ?: error("openOutputStream retornou null")
+                        output.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val pending = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                            if (resolver.update(uri, pending, null, null) <= 0) error("Falha ao finalizar mídia")
+                        }
+                    } catch (t: Throwable) {
+                        runCatching { resolver.delete(uri, null, null) }
+                        throw t
+                    }
                     _state.update { it.copy(lastThumbUri = uri, lastThumbIsVideo = true) }
                     true
                 }.getOrDefault(false).also { tmp.delete() }
