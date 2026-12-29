@@ -72,6 +72,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -143,6 +144,9 @@ fun CameraScreen(
     )
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
+    DisposableEffect(Unit) {
+        onDispose { viewModel.releaseCamera() }
+    }
     var sunPrediction by remember { mutableStateOf(SunLightPredictor.predictForDevice(context)) }
 
     LaunchedEffect(Unit) {

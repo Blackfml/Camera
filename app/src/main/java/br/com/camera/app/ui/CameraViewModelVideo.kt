@@ -662,6 +662,7 @@ import kotlin.math.roundToInt
         }
         detectExternalMic()
         configureExternalMicRoute()
+        stopHandsFreeListeners()
 
         val contentValues = ContentValues().apply {
             val name = "VID_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.mp4"
@@ -702,9 +703,11 @@ import kotlin.math.roundToInt
             } else if (withAudio && _state.value.externalMicName != null) {
                 showToast("Microfone externo: ${_state.value.externalMicName}")
             }
+            updateHandsFree()
         } else {
             releaseExternalMicRoute()
             showToast("Não foi possível iniciar a gravação")
+            updateHandsFree()
         }
     }
 
@@ -715,6 +718,7 @@ import kotlin.math.roundToInt
                 _state.update {
                     it.copy(isRecording = true, isRecordingPaused = false, recordingDurationMs = 0L)
                 }
+                stopHandsFreeListeners()
             }
             is VideoRecordEvent.Status -> {
                 val stats = event.recordingStats
@@ -762,6 +766,7 @@ import kotlin.math.roundToInt
                         videoAudioDb = -90f
                     )
                 }
+                updateHandsFree()
                 val finalOutputUri = event.outputResults.outputUri
                 if (finalOutputUri != Uri.EMPTY) {
                     cameraController.logRecordedVideoFps(finalOutputUri)

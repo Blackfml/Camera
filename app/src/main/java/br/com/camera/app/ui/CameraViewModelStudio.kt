@@ -212,6 +212,8 @@ import kotlin.math.roundToInt
                 studioExif = emptyList()
             )
         }
+        cancelCountdown()
+        updateHandsFree()
         viewModelScope.launch(Dispatchers.IO) {
             val rawPreview = MediaStoreHelper.loadSampledBitmapFromFile(rawPath, maxDim = 1440)
             if (rawPreview == null) {
@@ -289,6 +291,8 @@ import kotlin.math.roundToInt
                 studioExif = emptyList()
             )
         }
+        cancelCountdown()
+        updateHandsFree()
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = MediaStoreHelper.loadSampledBitmap(ctx, uri, maxDim = 1440)
             if (loaded == null) {

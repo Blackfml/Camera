@@ -1622,10 +1622,32 @@ class CameraController(
         }.onFailure { Log.w("CameraVideo", "falha ao ler fps do arquivo: ${it.message}") }
     }
 
-    fun release() {
+    fun unbind() {
         runCatching { activeRecording?.stop() }
         activeRecording = null
-        cameraProvider?.unbindAll()
+        cancelAeWait()
+        focusRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+        focusRestoreRunnable = null
+        faceGeneration++
+        detectedFaceCount.set(0)
+        runCatching { activeCamera?.cameraControl?.enableTorch(false) }
+        torchOn = false
+        runCatching { cameraProvider?.unbindAll() }
+        activeCamera = null
+        previewUseCase = null
+        imageCapture = null
+        analysisUseCase = null
+        videoCapture = null
+        analysisAnalyzer = null
+        currentPreviewView = null
+        selectedCameraId = null
+        usingUltraWideLens = false
+        usingPhysicalUltraWide = false
+        sensorManualActive = false
+    }
+
+    fun release() {
+        unbind()
         analysisExecutor.shutdown()
     }
 

@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -220,19 +221,23 @@ class MainActivity : ComponentActivity() {
                             Text(if (permissionBlocked) "Abrir configurações" else "Permitir Câmera", fontWeight = FontWeight.Bold)
                         }
                     }
+                } else if (showOnboarding) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(CameraColors.Obsidian)
+                    ) {
+                        OnboardingOverlay(onFinish = {
+                            prefs.edit().putBoolean("onboarding_done", true).apply()
+                            showOnboarding = false
+                        })
+                    }
                 } else {
                     when (state.screen) {
                         AppScreen.CAMERA -> CameraScreen(state = state, viewModel = viewModel)
                         AppScreen.GALLERY -> GalleryScreen(viewModel = viewModel)
                         AppScreen.STUDIO -> StudioScreen(state = state, viewModel = viewModel)
                         AppScreen.TIPS_LIBRARY -> TipsLibraryScreen(viewModel = viewModel)
-                    }
-
-                    if (showOnboarding) {
-                        OnboardingOverlay(onFinish = {
-                            prefs.edit().putBoolean("onboarding_done", true).apply()
-                            showOnboarding = false
-                        })
                     }
 
                     if (state.showSettingsSheet) {
@@ -251,7 +256,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.startSensors()
+        viewModel.onHostResume()
         handleLaunchIntent(intent)
     }
 

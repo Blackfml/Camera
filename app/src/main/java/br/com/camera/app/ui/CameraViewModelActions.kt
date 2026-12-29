@@ -1,21 +1,35 @@
 package br.com.camera.app.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewModelScope
+import br.com.camera.app.model.CameraMode
 import br.com.camera.app.model.EnhancementRecipe
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+    internal fun CameraViewModel.cancelCountdown() {
+        countdownJob?.cancel()
+        countdownJob = null
+        if (_state.value.countdownRemaining != 0) {
+            _state.update { it.copy(countdownRemaining = 0) }
+        }
+    }
 
     internal fun CameraViewModel.openTipsLibrary() {
         if (_state.value.isRecording) {
             showToast("Pare a gravação antes de abrir as dicas")
             return
         }
+        cancelCountdown()
         _state.update { it.copy(screen = AppScreen.TIPS_LIBRARY, showCoachExpanded = false) }
+        updateHandsFree()
     }
 
     internal fun CameraViewModel.openCameraScreen() {
@@ -24,17 +38,51 @@ import kotlinx.coroutines.launch
     }
 
     internal fun CameraViewModel.openVideoShortcut() {
-        if (_state.value.isRecording) return
+        val cur = _state.value
+        val hasCameraPermission = ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        when (videoShortcutBlock(
+            hasCameraPermission = hasCameraPermission,
+            isRecording = cur.isRecording,
+            isTimelapseActive = cur.isTimelapseActive,
+            isTimelapseEncoding = cur.isTimelapseEncoding,
+            isCapturing = cur.isCapturing,
+            hasPendingCaptures = cur.pendingCaptures > 0
+        )) {
+            VideoShortcutBlock.NO_CAMERA_PERMISSION -> {
+                showToast("Permita o acesso à câmera para abrir o modo vídeo")
+                return
+            }
+            VideoShortcutBlock.TIMELAPSE -> {
+                showToast("Pare o timelapse antes de abrir o modo vídeo")
+                return
+            }
+            VideoShortcutBlock.RECORDING -> {
+                showToast("Pare a gravação antes de abrir o modo vídeo")
+                return
+            }
+            VideoShortcutBlock.CAPTURING -> {
+                showToast("Aguarde a captura terminar")
+                return
+            }
+            VideoShortcutBlock.NONE -> Unit
+        }
+        cancelCountdown()
+        val wasOnCamera = cur.screen == AppScreen.CAMERA
+        val changedMode = cur.mode != CameraMode.VIDEO
+        if (changedMode) setMode(CameraMode.VIDEO)
         _state.update {
             it.copy(
                 screen = AppScreen.CAMERA,
-                mode = br.com.camera.app.model.CameraMode.VIDEO,
+                mode = CameraMode.VIDEO,
                 showCoachExpanded = false,
                 showPresetStrip = false,
                 showProSliders = false
             )
         }
-        rebindCamera()
+        if (wasOnCamera && !changedMode) rebindCamera()
         updateHandsFree()
     }
 
@@ -47,7 +95,9 @@ import kotlinx.coroutines.launch
             showToast("Pare a gravação antes de abrir a galeria")
             return
         }
+        cancelCountdown()
         _state.update { it.copy(screen = AppScreen.GALLERY, showCoachExpanded = false) }
+        updateHandsFree()
     }
 
     internal fun CameraViewModel.saveCurrentRecipeAsFavorite() {

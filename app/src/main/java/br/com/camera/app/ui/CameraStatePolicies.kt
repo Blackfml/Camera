@@ -1,0 +1,70 @@
+package br.com.camera.app.ui
+
+import br.com.camera.app.model.CameraMode
+import br.com.camera.app.model.ManualSettings
+import br.com.camera.app.model.PhotoPreset
+import br.com.camera.app.model.WhiteBalanceMode
+
+internal enum class HandsFreeAction {
+    NONE,
+    VOICE,
+    CLAP
+}
+
+internal fun resolveHandsFreeAction(
+    screen: AppScreen,
+    voiceCommands: Boolean,
+    handFreeCapture: Boolean,
+    isRecording: Boolean,
+    isTimelapseActive: Boolean,
+    isCameraReady: Boolean,
+    hasMicPermission: Boolean
+): HandsFreeAction {
+    if (screen != AppScreen.CAMERA || !isCameraReady || !hasMicPermission) return HandsFreeAction.NONE
+    if (isRecording && !isTimelapseActive) return HandsFreeAction.NONE
+    if (voiceCommands) return HandsFreeAction.VOICE
+    if (handFreeCapture) return HandsFreeAction.CLAP
+    return HandsFreeAction.NONE
+}
+
+internal enum class VideoShortcutBlock {
+    NONE,
+    NO_CAMERA_PERMISSION,
+    RECORDING,
+    TIMELAPSE,
+    CAPTURING
+}
+
+internal fun videoShortcutBlock(
+    hasCameraPermission: Boolean,
+    isRecording: Boolean,
+    isTimelapseActive: Boolean,
+    isTimelapseEncoding: Boolean,
+    isCapturing: Boolean,
+    hasPendingCaptures: Boolean
+): VideoShortcutBlock = when {
+    !hasCameraPermission -> VideoShortcutBlock.NO_CAMERA_PERMISSION
+    isTimelapseActive || isTimelapseEncoding -> VideoShortcutBlock.TIMELAPSE
+    isRecording -> VideoShortcutBlock.RECORDING
+    isCapturing || hasPendingCaptures -> VideoShortcutBlock.CAPTURING
+    else -> VideoShortcutBlock.NONE
+}
+
+internal fun autoPresetForMode(mode: CameraMode, currentPreset: PhotoPreset): PhotoPreset = when (mode) {
+    CameraMode.AUTO_PRO -> PhotoPreset.AUTO_AI
+    CameraMode.FIP -> PhotoPreset.FIP_NATURAL
+    CameraMode.PORTRAIT -> PhotoPreset.PORTRAIT_WARM
+    CameraMode.NIGHT -> PhotoPreset.CLEAN_NIGHT
+    CameraMode.MANUAL -> PhotoPreset.NATURAL_PRO
+    CameraMode.VIDEO -> currentPreset
+}
+
+internal fun ManualSettings.withAutoControls(): ManualSettings = copy(
+    evIndex = 0,
+    iso = null,
+    shutterSpeedNs = null,
+    wbMode = WhiteBalanceMode.AUTO,
+    kelvin = null,
+    manualFocus = null,
+    focusLocked = false
+)
