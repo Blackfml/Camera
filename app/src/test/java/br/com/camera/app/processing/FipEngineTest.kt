@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.log2
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -190,5 +191,121 @@ class FipEngineTest {
     fun bracketTimeoutIsBoundedForBurstCapture() {
         assertTrue(BracketAe.TIMEOUT_MS in 250L..400L)
         assertFalse(BracketAe.settleDelayMs(4, 0) > BracketAe.TIMEOUT_MS)
+    }
+
+    @Test
+    fun whiteWallStaysNeutralAndBright() {
+        assertEquals(0f, FipStyleTuning.params(FipStyle.DEFAULT).warmth, 0.0001f)
+        val white = ColorSpaceMath.srgbToLinear(240f / 255f)
+        val globalLog = log2(white)
+        val targetLog = log2(FipToneMath.targetGlobalMean(white))
+        val mapped = FipToneMath.mappedLuminance(white, globalLog, globalLog, targetLog)
+        val scaled = white * FipToneMath.shadowLimitedScale(white, mapped)
+        val out = FloatArray(3)
+        FipToneMath.filmicShoulderColor(scaled, scaled, scaled, out)
+        val encoded = FipToneMath.encodeUnit(out[0]) * 255f
+        assertEquals(out[0], out[1], 0.0001f)
+        assertEquals(out[1], out[2], 0.0001f)
+        assertTrue(encoded > 215f)
+        assertTrue(encoded < 250f)
+    }
+
+    @Test
+    fun contrastRangePreservedAndShadowGainBounded() {
+        val mean = 0.25f
+        val globalLog = log2(mean)
+        val targetLog = log2(FipToneMath.targetGlobalMean(mean))
+        fun encoded(linear: Float): Float {
+            val mapped = FipToneMath.mappedLuminance(linear, globalLog, globalLog, targetLog)
+            val scale = FipToneMath.shadowLimitedScale(linear, mapped)
+            val out = FloatArray(3)
+            FipToneMath.filmicShoulderColor(linear * scale, linear * scale, linear * scale, out)
+            return FipToneMath.encodeUnit(out[0]) * 255f
+        }
+        val p5 = encoded(0.03f)
+        val p95 = encoded(0.65f)
+        assertTrue(p95 - p5 > 80f)
+        assertTrue(p95 > 160f)
+        assertTrue(p5 < 100f)
+        assertTrue(FipToneMath.SHADOW_MAX_GAIN <= 3.0f)
+        val darkScale = FipToneMath.shadowLimitedScale(0.002f, 0.02f)
+        val brightScale = FipToneMath.shadowLimitedScale(0.05f, 0.2f)
+        assertTrue(darkScale <= 1.6f)
+        assertTrue(brightScale <= FipToneMath.SHADOW_MAX_GAIN + 0.0001f)
+        for (fy in listOf(0.001f, 0.01f, 0.05f, 0.2f)) {
+            assertTrue(FipToneMath.shadowLimitedScale(fy, 8f) <= FipToneMath.SHADOW_MAX_GAIN + 0.0001f)
+        }
+    }
+
+    @Test
+    fun wbGreenGainMovesMagentaTowardGreen() {
+        assertTrue(FipToneMath.wbGreenGain(200f, 150f, 200f) > 1f)
+        assertTrue(FipToneMath.wbGreenGain(100f, 180f, 100f) < 1f)
+        assertEquals(1f, FipToneMath.wbGreenGain(120f, 120f, 120f), 0.0001f)
+    }
+
+    @Test
+    fun filmicShoulderPreservesChannelRatios() {
+        val out = FloatArray(3)
+        FipToneMath.filmicShoulderColor(1.5f, 0.9f, 0.4f, out)
+        assertTrue(FipToneMath.luminanceLinear(1.5f, 0.9f, 0.4f) > 0.75f)
+        assertEquals(1.5f / 0.9f, out[0] / out[1], 0.001f)
+        assertEquals(1.5f / 0.4f, out[0] / out[2], 0.001f)
+    }
+
+    @Test
+    fun bracketPlanClampsDeduplicatesAndUsesRealExposure() {
+        val step = 1f / 3f
+        val clamped = FipBracketMath.plan(
+            baseEvIndex = -3,
+            evStep = step,
+            meanLuma = 140f,
+            crushedShadowsPct = 2f,
+            scene = SceneType.BALANCED,
+            clippedHighlightsPct = 0f,
+            minEvIndex = -4,
+            maxEvIndex = 4
+        )
+        assertEquals(listOf(-3, -4), clamped.frameEvIndices)
+
+        val dedupFill = FipBracketMath.plan(
+            baseEvIndex = 4,
+            evStep = step,
+            meanLuma = 80f,
+            crushedShadowsPct = 2f,
+            scene = SceneType.LOW_LIGHT,
+            clippedHighlightsPct = 0f,
+            minEvIndex = -4,
+            maxEvIndex = 4
+        )
+        assertEquals(4, dedupFill.frameEvIndices.first())
+        assertEquals(dedupFill.frameEvIndices.size, dedupFill.frameEvIndices.distinct().size)
+        assertTrue(dedupFill.frameEvIndices.all { it in -4..4 })
+        assertEquals(2, dedupFill.frameEvIndices.size)
+
+        val sameExposure = FipBracketMath.relativeExposureEv(
+            baseIso = 100,
+            baseShutterSec = 1f / 100f,
+            frameIso = 200,
+            frameShutterSec = 1f / 200f,
+            fallbackEv = -1.5f
+        )
+        assertEquals(0f, sameExposure, 0.0001f)
+        val brighter = FipBracketMath.relativeExposureEv(
+            baseIso = 100,
+            baseShutterSec = 1f / 100f,
+            frameIso = 100,
+            frameShutterSec = 1f / 50f,
+            fallbackEv = 0.7f
+        )
+        assertEquals(1f, brighter, 0.001f)
+        val fallback = FipBracketMath.relativeExposureEv(
+            baseIso = null,
+            baseShutterSec = 1f / 100f,
+            frameIso = 100,
+            frameShutterSec = 1f / 200f,
+            fallbackEv = -0.5f
+        )
+        assertEquals(-0.5f, fallback, 0.0001f)
     }
 }

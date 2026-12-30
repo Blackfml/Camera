@@ -45,9 +45,9 @@ internal object FipFusionMath {
                 val ghost = 1f / (1f + (diff * 9f) * (diff * 9f))
                 w = well * gate * ghost + (if (gate > 0.01f) 0.0015f else 0.0002f)
             }
-            sr += FrameFusionMath.SRGB8_TO_LINEAR_LUT[r8] * gain[i] * w
-            sg += FrameFusionMath.SRGB8_TO_LINEAR_LUT[g8] * gain[i] * w
-            sb += FrameFusionMath.SRGB8_TO_LINEAR_LUT[b8] * gain[i] * w
+            sr += FipToneMath.SRGB8_TO_LINEAR_LUT[r8] * gain[i] * w
+            sg += FipToneMath.SRGB8_TO_LINEAR_LUT[g8] * gain[i] * w
+            sb += FipToneMath.SRGB8_TO_LINEAR_LUT[b8] * gain[i] * w
             sw += w
         }
         val inv = if (sw > 1e-7f) 1f / sw else 0f

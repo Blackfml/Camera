@@ -53,8 +53,11 @@ import br.com.camera.app.model.LiveAnalysis
 import br.com.camera.app.model.ManualSettings
 import br.com.camera.app.model.PhotoEvaluation
 import br.com.camera.app.model.PhotoPreset
+import br.com.camera.app.model.PresetType
 import br.com.camera.app.model.ProTipItem
+import br.com.camera.app.model.SavedPreset
 import br.com.camera.app.model.SceneType
+import br.com.camera.app.model.StudioLookPreset
 import br.com.camera.app.model.StudioVariation
 import br.com.camera.app.model.TimerOption
 import br.com.camera.app.model.TipSeverity
@@ -78,7 +81,7 @@ import br.com.camera.app.processing.RgbHistogram
 import br.com.camera.app.processing.HandsFreeClapDetector
 import br.com.camera.app.processing.VoiceCommandListener
 import br.com.camera.app.processing.MultiFrameProcessor
-import br.com.camera.app.processing.RecipeHistory
+import br.com.camera.app.processing.StudioEditSnapshot
 import br.com.camera.app.processing.MediaStoreHelper
 import br.com.camera.app.processing.PhotoEvaluator
 import br.com.camera.app.processing.PortraitBlurProcessor
@@ -162,13 +165,17 @@ import kotlin.math.roundToInt
 
     internal fun CameraViewModel.applyStudioVariation(variation: StudioVariation) {
         flushPendingStudioHistory()
-        studioHistory.push(variation.recipe)
+        pushStudioSnapshot(variation.recipe)
         _state.update {
             it.copy(
                 studioRecipe = variation.recipe,
                 studioPreset = PhotoPreset.AUTO_AI,
                 studioAutoBaseRecipe = variation.recipe,
                 studioAutoIntensity = 1f,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioSavedPresetId = null,
                 studioSavedFeedback = null
             )
         }
@@ -193,6 +200,7 @@ import kotlin.math.roundToInt
         resetStudioHistory(recipeUsed)
         studioLut = null
         cleanupOldStudioOriginals(getApplication<Application>().cacheDir, rawPath)
+        studioLutCubeText = null
         _state.update {
             it.copy(
                 screen = AppScreen.STUDIO,
@@ -206,7 +214,14 @@ import kotlin.math.roundToInt
                 studioMirror = false,
                 studioQuarterTurns = 0,
                 studioStraightenDegrees = 0f,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioLookThumbs = emptyMap(),
                 studioLutName = null,
+                studioLutIntensity = 1f,
+                studioSavedPresetId = null,
+                presetThumbs = emptyMap(),
                 studioHistogram = null,
                 studioResolution = MediaStoreHelper.resolutionFromFile(rawPath) ?: "-",
                 studioExif = emptyList()
@@ -248,6 +263,8 @@ import kotlin.math.roundToInt
                         studioFaceCount = faceCount
                     )
                 }
+                generateStudioLookThumbnails(rawPreview)
+                generatePresetThumbnails(rawPreview)
             }
         }
     }
@@ -263,6 +280,7 @@ import kotlin.math.roundToInt
         }
         resetStudioHistory(EnhancementRecipe())
         studioLut = null
+        studioLutCubeText = null
         _state.update {
             it.copy(
                 screen = AppScreen.STUDIO,
@@ -282,7 +300,14 @@ import kotlin.math.roundToInt
                 studioMirror = false,
                 studioQuarterTurns = 0,
                 studioStraightenDegrees = 0f,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioLookThumbs = emptyMap(),
                 studioLutName = null,
+                studioLutIntensity = 1f,
+                studioSavedPresetId = null,
+                presetThumbs = emptyMap(),
                 studioHistogram = null,
                 studioResolution = MediaStoreHelper.resolutionFromUri(ctx, uri) ?: "-",
                 studioExif = emptyList()
@@ -332,6 +357,8 @@ import kotlin.math.roundToInt
                         studioFaceCount = faceCount
                     )
                 }
+                generateStudioLookThumbnails(loaded)
+                generatePresetThumbnails(loaded)
             }
         }
     }
@@ -342,13 +369,17 @@ import kotlin.math.roundToInt
         val suggested = eval.suggestedRecipe.copy(portraitFx = cur.studioRecipe.portraitFx)
         if (cur.studioPreset == PhotoPreset.AUTO_AI) {
             flushPendingStudioHistory()
-            studioHistory.push(EnhancementRecipe())
+            pushStudioSnapshot(EnhancementRecipe())
             _state.update {
                 it.copy(
                     studioRecipe = EnhancementRecipe(),
                     studioPreset = null,
                     studioAutoBaseRecipe = null,
                     studioAutoIntensity = 1f,
+                    studioLookId = null,
+                    studioLookBaseRecipe = null,
+                    studioLookIntensity = 1f,
+                    studioSavedPresetId = null,
                     studioSavedFeedback = "Auto IA desligado — mostrando a foto original"
                 )
             }
@@ -359,13 +390,17 @@ import kotlin.math.roundToInt
             return
         }
         flushPendingStudioHistory()
-        studioHistory.push(suggested)
+        pushStudioSnapshot(suggested)
         _state.update {
             it.copy(
                 studioRecipe = suggested,
                 studioPreset = PhotoPreset.AUTO_AI,
                 studioAutoBaseRecipe = suggested,
                 studioAutoIntensity = 1f,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioSavedPresetId = null,
                 studioSavedFeedback = null
             )
         }
@@ -383,7 +418,7 @@ import kotlin.math.roundToInt
         }
         val recipe = base.copy(portraitFx = cur.studioRecipe.portraitFx)
         flushPendingStudioHistory()
-        studioHistory.push(recipe)
+        pushStudioSnapshot(recipe)
         val autoBase = if (preset == PhotoPreset.AUTO_AI) recipe else null
         _state.update {
             it.copy(
@@ -391,6 +426,10 @@ import kotlin.math.roundToInt
                 studioPreset = preset,
                 studioAutoBaseRecipe = autoBase,
                 studioAutoIntensity = if (autoBase != null) 1f else 0f,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioSavedPresetId = null,
                 studioSavedFeedback = null
             )
         }
@@ -399,11 +438,281 @@ import kotlin.math.roundToInt
         hapticTick()
     }
 
+    internal fun CameraViewModel.applyStudioLook(look: StudioLookPreset, intensity: Float = 1f) {
+        val cur = _state.value
+        val base = look.recipe.copy(portraitFx = cur.studioRecipe.portraitFx)
+        val t = intensity.coerceIn(0f, 1f)
+        val recipe = ImageEnhancer.scaleRecipe(base, t)
+        flushPendingStudioHistory()
+        pushStudioSnapshot(recipe)
+        _state.update {
+            it.copy(
+                studioRecipe = recipe,
+                studioPreset = null,
+                studioAutoBaseRecipe = null,
+                studioAutoIntensity = 0f,
+                studioLookId = look.id,
+                studioLookBaseRecipe = base,
+                studioLookIntensity = t,
+                studioSavedPresetId = null,
+                studioSavedFeedback = null
+            )
+        }
+        syncHistoryFlags()
+        renderStudioPreview(recipe)
+        showToast("Look aplicado: ${look.label}")
+        hapticTick()
+    }
+
+    internal fun CameraViewModel.setStudioLookIntensity(intensity: Float) {
+        val cur = _state.value
+        val base = cur.studioLookBaseRecipe ?: return
+        val t = intensity.coerceIn(0f, 1f)
+        val scaled = ImageEnhancer.scaleRecipe(base, t)
+        _state.update {
+            it.copy(
+                studioRecipe = scaled,
+                studioLookIntensity = t,
+                studioSavedFeedback = null
+            )
+        }
+        pendingStudioHistoryRecipe = scaled
+        studioHistoryCommitJob?.cancel()
+        studioHistoryCommitJob = viewModelScope.launch {
+            delay(450L)
+            val pending = pendingStudioHistoryRecipe
+            pendingStudioHistoryRecipe = null
+            if (pending != null) pushStudioSnapshot(pending)
+            syncHistoryFlags()
+        }
+        renderStudioPreview(scaled)
+    }
+
+    internal fun CameraViewModel.applyStudioSavedPreset(preset: SavedPreset) {
+        when (preset.type) {
+            PresetType.RECIPE -> {
+                if (!preset.hasAttachedLut) {
+                    applyStudioSavedRecipe(preset)
+                    return
+                }
+                viewModelScope.launch {
+                    val loaded = runCatching {
+                        val text = presetRepository.loadPresetLutText(preset)
+                        CubeLutParser.parse(text) to text
+                    }
+                    loaded.onSuccess { (lut, text) ->
+                        applyStudioSavedRecipe(preset, lut, text)
+                    }.onFailure {
+                        applyStudioSavedRecipe(preset)
+                        showToast("LUT anexada indisponível; receita aplicada")
+                    }
+                }
+            }
+            PresetType.CUBE_LUT -> {
+                viewModelScope.launch {
+                    val result = runCatching {
+                        val text = presetRepository.loadPresetLutText(preset)
+                        CubeLutParser.parse(text) to text
+                    }
+                    result.onSuccess { (lut, text) ->
+                        flushPendingStudioHistory()
+                        studioLut = lut
+                        studioLutCubeText = text
+                        _state.update {
+                            it.copy(
+                                studioLutName = preset.name.take(18),
+                                studioLutIntensity = preset.lutIntensity.coerceIn(0f, 1f),
+                                studioSavedPresetId = preset.id,
+                                studioSavedFeedback = null
+                            )
+                        }
+                        pushStudioSnapshot(_state.value.studioRecipe)
+                        syncHistoryFlags()
+                        renderStudioPreview(_state.value.studioRecipe)
+                        showToast("LUT aplicada: ${preset.name}")
+                        hapticTick()
+                    }.onFailure { error ->
+                        showToast(error.message ?: "Falha ao carregar LUT")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun CameraViewModel.applyStudioSavedRecipe(
+        preset: SavedPreset,
+        lut: CubeLut? = null,
+        cubeText: String? = null
+    ) {
+        val recipe = preset.recipe ?: run {
+            showToast("Receita inválida")
+            return
+        }
+        val cur = _state.value
+        val applied = recipe.copy(portraitFx = cur.studioRecipe.portraitFx)
+        flushPendingStudioHistory()
+        studioLut = lut
+        studioLutCubeText = if (lut != null) cubeText else null
+        _state.update {
+            it.copy(
+                studioRecipe = applied,
+                studioPreset = null,
+                studioAutoBaseRecipe = null,
+                studioAutoIntensity = 0f,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioSavedPresetId = preset.id,
+                studioSavedFeedback = null,
+                studioLutName = if (lut != null) preset.name.take(18) else null,
+                studioLutIntensity = if (lut != null) preset.lutIntensity.coerceIn(0f, 1f) else 1f
+            )
+        }
+        pushStudioSnapshot(applied)
+        syncHistoryFlags()
+        renderStudioPreview(applied)
+        showToast("Preset aplicado: ${preset.name}")
+        hapticTick()
+    }
+
+    internal fun CameraViewModel.generateStudioLookThumbnails(source: Bitmap) {
+        studioThumbJob?.cancel()
+        val maxDim = maxOf(source.width, source.height).coerceAtLeast(1)
+        studioThumbJob = viewModelScope.launch(Dispatchers.Default) {
+            val small = if (maxDim > 180) {
+                val scale = 180f / maxDim
+                Bitmap.createScaledBitmap(
+                    source,
+                    (source.width * scale).roundToInt().coerceAtLeast(1),
+                    (source.height * scale).roundToInt().coerceAtLeast(1),
+                    true
+                )
+            } else source
+            val out = HashMap<String, Bitmap>(StudioLookPreset.entries.size)
+            var published = false
+            try {
+                for (look in StudioLookPreset.entries) {
+                    if (!isActive) return@launch
+                    runCatching { ImageEnhancer.applyRecipe(small, look.recipe) }
+                        .onSuccess { out[look.id] = it }
+                }
+                if (!isActive) return@launch
+                withContext(Dispatchers.Main) {
+                    _state.update { it.copy(studioLookThumbs = out) }
+                    published = true
+                }
+            } finally {
+                if (small !== source && !small.isRecycled) small.recycle()
+                if (!published) out.values.forEach { if (!it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
+    internal fun CameraViewModel.generatePresetThumbnails(source: Bitmap? = _state.value.studioOriginalBitmap) {
+        presetThumbJob?.cancel()
+        if (source == null) return
+        val presets = _state.value.presetLibrary
+        if (presets.isEmpty()) {
+            _state.update { it.copy(presetThumbs = emptyMap()) }
+            return
+        }
+        val maxDim = maxOf(source.width, source.height).coerceAtLeast(1)
+        presetThumbJob = viewModelScope.launch(Dispatchers.Default) {
+            val small = if (maxDim > 180) {
+                val scale = 180f / maxDim
+                Bitmap.createScaledBitmap(
+                    source,
+                    (source.width * scale).roundToInt().coerceAtLeast(1),
+                    (source.height * scale).roundToInt().coerceAtLeast(1),
+                    true
+                )
+            } else source
+            val out = HashMap<String, Bitmap>(presets.size)
+            var published = false
+            try {
+                for (preset in presets) {
+                    if (!isActive) return@launch
+                    val result = runCatching {
+                        when (preset.type) {
+                            PresetType.RECIPE -> {
+                                val recipe = preset.recipe ?: throw IllegalArgumentException("Receita ausente")
+                                val rendered = ImageEnhancer.applyRecipe(small, recipe)
+                                if (preset.hasAttachedLut) {
+                                    val lut = CubeLutParser.parse(presetRepository.loadPresetLutText(preset))
+                                    val withLut = CubeLutProcessor.apply(rendered, lut, preset.lutIntensity)
+                                    if (withLut !== rendered) rendered.recycle()
+                                    withLut
+                                } else {
+                                    rendered
+                                }
+                            }
+                            PresetType.CUBE_LUT -> {
+                                val lut = CubeLutParser.parse(presetRepository.loadPresetLutText(preset))
+                                CubeLutProcessor.apply(small, lut, preset.lutIntensity)
+                            }
+                        }
+                    }
+                    result.onSuccess { out[preset.id] = it }
+                }
+                if (!isActive) return@launch
+                withContext(Dispatchers.Main) {
+                    _state.update { it.copy(presetThumbs = out) }
+                    published = true
+                }
+            } finally {
+                if (small !== source && !small.isRecycled) small.recycle()
+                if (!published) out.values.forEach { if (!it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
+    internal fun CameraViewModel.currentStudioSnapshot(
+        recipe: EnhancementRecipe = _state.value.studioRecipe
+    ): StudioEditSnapshot {
+        val hasLut = studioLut != null
+        return StudioEditSnapshot(
+            recipe = recipe,
+            lutCubeText = if (hasLut) studioLutCubeText else null,
+            lutName = if (hasLut) _state.value.studioLutName else null,
+            lutIntensity = if (hasLut) _state.value.studioLutIntensity else 1f
+        )
+    }
+
+    internal fun CameraViewModel.pushStudioSnapshot(
+        recipe: EnhancementRecipe = _state.value.studioRecipe
+    ) {
+        studioHistory.push(currentStudioSnapshot(recipe))
+    }
+
+    internal fun CameraViewModel.restoreStudioSnapshot(snapshot: StudioEditSnapshot) {
+        val cubeText = snapshot.lutCubeText
+        val lut = cubeText?.let { runCatching { CubeLutParser.parse(it) }.getOrNull() }
+        studioLut = lut
+        studioLutCubeText = if (lut != null) cubeText else null
+        _state.update {
+            it.copy(
+                studioRecipe = snapshot.recipe,
+                studioPreset = null,
+                studioAutoBaseRecipe = null,
+                studioAutoIntensity = 0f,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioSavedPresetId = null,
+                studioSavedFeedback = null,
+                studioLutName = if (lut != null) (snapshot.lutName ?: lut.title.take(18)) else null,
+                studioLutIntensity = if (lut != null) snapshot.lutIntensity.coerceIn(0f, 1f) else 1f
+            )
+        }
+        syncHistoryFlags()
+        renderStudioPreview(snapshot.recipe)
+    }
+
     internal fun CameraViewModel.resetStudioHistory(recipe: EnhancementRecipe = EnhancementRecipe()) {
         studioHistoryCommitJob?.cancel()
         studioHistoryCommitJob = null
         pendingStudioHistoryRecipe = null
-        studioHistory.reset(recipe)
+        studioHistory.reset(StudioEditSnapshot(recipe = recipe))
         syncHistoryFlags()
     }
 
@@ -422,14 +731,14 @@ import kotlin.math.roundToInt
         studioHistoryCommitJob = null
         val pending = pendingStudioHistoryRecipe ?: return
         pendingStudioHistoryRecipe = null
-        studioHistory.push(pending)
+        pushStudioSnapshot(pending)
         syncHistoryFlags()
     }
 
     internal fun CameraViewModel.commitStudioRecipe(recipe: EnhancementRecipe, pushHistory: Boolean = true) {
         if (pushHistory) {
             flushPendingStudioHistory()
-            studioHistory.push(recipe)
+            pushStudioSnapshot(recipe)
         } else {
             studioHistoryCommitJob?.cancel()
             studioHistoryCommitJob = null
@@ -441,6 +750,10 @@ import kotlin.math.roundToInt
                 studioPreset = null,
                 studioAutoBaseRecipe = null,
                 studioAutoIntensity = 0f,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioSavedPresetId = null,
                 studioSavedFeedback = null
             )
         }
@@ -456,6 +769,10 @@ import kotlin.math.roundToInt
                 studioPreset = null,
                 studioAutoBaseRecipe = null,
                 studioAutoIntensity = 0f,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioSavedPresetId = null,
                 studioSavedFeedback = null
             )
         }
@@ -465,7 +782,7 @@ import kotlin.math.roundToInt
             delay(450L)
             val pending = pendingStudioHistoryRecipe
             pendingStudioHistoryRecipe = null
-            if (pending != null) studioHistory.push(pending)
+            if (pending != null) pushStudioSnapshot(pending)
             syncHistoryFlags()
         }
         renderStudioPreview(recipe)
@@ -535,6 +852,10 @@ import kotlin.math.roundToInt
                 studioPreset = PhotoPreset.AUTO_AI,
                 studioAutoBaseRecipe = base,
                 studioAutoIntensity = t,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioSavedPresetId = null,
                 studioSavedFeedback = null
             )
         }
@@ -544,7 +865,7 @@ import kotlin.math.roundToInt
             delay(450L)
             val pending = pendingStudioHistoryRecipe
             pendingStudioHistoryRecipe = null
-            if (pending != null) studioHistory.push(pending)
+            if (pending != null) pushStudioSnapshot(pending)
             syncHistoryFlags()
         }
         renderStudioPreview(scaled)
@@ -553,33 +874,13 @@ import kotlin.math.roundToInt
     internal fun CameraViewModel.undoStudioRecipe() {
         flushPendingStudioHistory()
         val prev = studioHistory.undo() ?: return
-        _state.update {
-            it.copy(
-                studioRecipe = prev,
-                studioPreset = null,
-                studioAutoBaseRecipe = null,
-                studioAutoIntensity = 0f,
-                studioSavedFeedback = null
-            )
-        }
-        syncHistoryFlags()
-        renderStudioPreview(prev)
+        restoreStudioSnapshot(prev)
     }
 
     internal fun CameraViewModel.redoStudioRecipe() {
         flushPendingStudioHistory()
         val next = studioHistory.redo() ?: return
-        _state.update {
-            it.copy(
-                studioRecipe = next,
-                studioPreset = null,
-                studioAutoBaseRecipe = null,
-                studioAutoIntensity = 0f,
-                studioSavedFeedback = null
-            )
-        }
-        syncHistoryFlags()
-        renderStudioPreview(next)
+        restoreStudioSnapshot(next)
     }
 
     internal fun CameraViewModel.copyStudioRecipe() {
@@ -613,18 +914,64 @@ import kotlin.math.roundToInt
             val text = runCatching { ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
             val parsed = text?.let { runCatching { CubeLutParser.parse(it) }.getOrNull() }
             withContext(Dispatchers.Main) {
-                if (parsed == null) { showToast("LUT .cube inválido"); return@withContext }
+                if (parsed == null || text == null) { showToast("LUT .cube inválido"); return@withContext }
+                flushPendingStudioHistory()
                 studioLut = parsed
-                _state.update { it.copy(studioLutName = parsed.title.take(18)) }
+                studioLutCubeText = text
+                _state.update {
+                    it.copy(
+                        studioLutName = parsed.title.take(18),
+                        studioLutIntensity = 1f,
+                        studioSavedPresetId = null,
+                        studioSavedFeedback = null
+                    )
+                }
+                pushStudioSnapshot(_state.value.studioRecipe)
+                syncHistoryFlags()
                 renderStudioPreview(_state.value.studioRecipe)
                 showToast("LUT ${parsed.title} aplicada")
             }
         }
     }
 
+    internal fun CameraViewModel.setStudioLutIntensity(intensity: Float) {
+        if (studioLut == null || _state.value.studioOriginalBitmap == null) return
+        val t = intensity.coerceIn(0f, 1f)
+        val recipe = _state.value.studioRecipe
+        _state.update {
+            it.copy(
+                studioLutIntensity = t,
+                studioSavedPresetId = null,
+                studioSavedFeedback = null
+            )
+        }
+        pendingStudioHistoryRecipe = recipe
+        studioHistoryCommitJob?.cancel()
+        studioHistoryCommitJob = viewModelScope.launch {
+            delay(450L)
+            val pending = pendingStudioHistoryRecipe
+            pendingStudioHistoryRecipe = null
+            if (pending != null) pushStudioSnapshot(pending)
+            syncHistoryFlags()
+        }
+        renderStudioPreview(recipe)
+    }
+
     internal fun CameraViewModel.clearStudioLut() {
+        if (studioLut == null) return
+        flushPendingStudioHistory()
         studioLut = null
-        _state.update { it.copy(studioLutName = null) }
+        studioLutCubeText = null
+        _state.update {
+            it.copy(
+                studioLutName = null,
+                studioLutIntensity = 1f,
+                studioSavedPresetId = null,
+                studioSavedFeedback = null
+            )
+        }
+        pushStudioSnapshot(_state.value.studioRecipe)
+        syncHistoryFlags()
         renderStudioPreview(_state.value.studioRecipe)
     }
 
@@ -709,14 +1056,20 @@ import kotlin.math.roundToInt
     internal fun CameraViewModel.resetStudioRecipe() {
         if (_state.value.studioOriginalBitmap == null) return
         studioLut = null
+        studioLutCubeText = null
         _state.update {
             it.copy(
                 studioRecipe = EnhancementRecipe(),
                 studioPreset = null,
                 studioAutoBaseRecipe = null,
                 studioAutoIntensity = 0f,
+                studioLookId = null,
+                studioLookBaseRecipe = null,
+                studioLookIntensity = 1f,
+                studioSavedPresetId = null,
                 studioSavedFeedback = "Ajustes redefinidos",
                 studioLutName = null,
+                studioLutIntensity = 1f,
                 studioCropRatio = null,
                 studioKeystone = 0f,
                 studioMirror = false,
@@ -907,7 +1260,9 @@ import kotlin.math.roundToInt
             }
             current = track(rendered)
             studioLut?.let { lut ->
-                val withLut = runCatching { CubeLutProcessor.apply(current, lut) }.getOrNull()
+                val withLut = runCatching {
+                    CubeLutProcessor.apply(current, lut, cur.studioLutIntensity)
+                }.getOrNull()
                 if (withLut != null) current = track(withLut)
             }
             val named = runCatching { ColorProfileApplier.apply(current, cur.settings.colorProfile) }.getOrNull()
@@ -973,7 +1328,9 @@ import kotlin.math.roundToInt
                     if (src !== orig && !src.isRecycled) src.recycle()
                 }
                 studioLut?.let { lut ->
-                    val withLut = runCatching { CubeLutProcessor.apply(rendered!!, lut) }.getOrNull()
+                    val withLut = runCatching {
+                        CubeLutProcessor.apply(rendered!!, lut, snap.studioLutIntensity)
+                    }.getOrNull()
                     if (withLut != null) {
                         if (withLut !== rendered) rendered!!.recycle()
                         rendered = withLut

@@ -32,6 +32,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
 import br.com.camera.app.processing.FipBracketMath
+import br.com.camera.app.processing.FipBracketPlan
 import br.com.camera.app.processing.FipEngine
 import br.com.camera.app.processing.FipFrame
 import br.com.camera.app.processing.ThermalGuard
@@ -81,6 +82,7 @@ import br.com.camera.app.processing.VoiceCommandListener
 import br.com.camera.app.processing.MultiFrameProcessor
 import br.com.camera.app.processing.RecipeHistory
 import br.com.camera.app.processing.MediaStoreHelper
+import br.com.camera.app.processing.PhotoCapturePolicy
 import br.com.camera.app.processing.PhotoEvaluator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -184,15 +186,18 @@ import kotlin.math.roundToInt
         }
 
         val isFip = st.mode == CameraMode.FIP
-        val wantNight = !isFip && st.settings.nightMultiFrameEnabled &&
-            (st.selectedPreset == PhotoPreset.CLEAN_NIGHT || liveAnalysisAtShutter.scene == SceneType.LOW_LIGHT)
+        val wantNight = PhotoCapturePolicy.wantsNightMultiFrame(st.mode, st.settings.nightMultiFrameEnabled)
         val highDynamicRange = liveAnalysisAtShutter.scene == SceneType.BACKLIGHT ||
             liveAnalysisAtShutter.scene == SceneType.HARSH_SUN ||
             liveAnalysisAtShutter.scene == SceneType.SUNSET ||
             (liveAnalysisAtShutter.clippedHighlightsPct > 3.5f &&
                 liveAnalysisAtShutter.crushedShadowsPct > 4f) ||
             (liveAnalysisAtShutter.clippedHighlightsPct > 8f)
-        val wantHdr = !isFip && st.settings.hdrPlusEnabled && highDynamicRange
+        val wantHdr = PhotoCapturePolicy.wantsHdrMultiFrame(
+            mode = st.mode,
+            hdrPlusEnabled = st.settings.hdrPlusEnabled,
+            highDynamicRange = highDynamicRange
+        )
         val rawRequested = RawCapabilityPolicy.shouldRequestRaw(
             rawDngEnabled = st.settings.rawDngEnabled,
             deviceSupportsRaw = st.diagnostics.supportsRawDng,
@@ -265,14 +270,7 @@ import kotlin.math.roundToInt
             return
         }
         if (isFip && canUseMultiFrame) {
-            val plan = FipBracketMath.plan(
-                baseEvIndex = st.manual.evIndex,
-                evStep = st.manual.evStep.takeIf { it > 0f } ?: (1f / 3f),
-                meanLuma = liveAnalysisAtShutter.meanLuma,
-                crushedShadowsPct = liveAnalysisAtShutter.crushedShadowsPct,
-                scene = liveAnalysisAtShutter.scene,
-                clippedHighlightsPct = liveAnalysisAtShutter.clippedHighlightsPct
-            )
+            val plan = buildFipPlan(st, liveAnalysisAtShutter)
             val baseEv = st.manual.evIndex
             val allowBrackets = plan.frameEvIndices.size > 1
             fun restoreBaseEv() {
@@ -447,8 +445,7 @@ import kotlin.math.roundToInt
                     val loc = runCatching { lm?.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER) ?: lm?.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER) }.getOrNull()
                     if (loc != null) GpsExifWriter.write(tempFile, loc.latitude, loc.longitude)
                 }
-                // Save untouched original if user enabled it
-                if (snapshot.settings.saveOriginalToo) {
+                if (snapshot.mode != CameraMode.NORMAL && snapshot.settings.saveOriginalToo) {
                     val origName = MediaStoreHelper.generateFileName("ORIG")
                     MediaStoreHelper.saveJpegFileToGallery(ctx, tempFile, origName, "camera | Original")
                 }
@@ -458,7 +455,67 @@ import kotlin.math.roundToInt
                 var portraitFallbackNoFace = false
                 var appliedPortraitFx = 0
 
-                run {
+                if (snapshot.mode == CameraMode.NORMAL) {
+                    val normalName = MediaStoreHelper.generateFileName("FOTO")
+                    val needsGeometry = PhotoCapturePolicy.normalNeedsGeometry(
+                        aspectRatio = snapshot.settings.aspectRatio,
+                        isFrontCamera = snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT,
+                        mirrorFront = snapshot.settings.mirrorFront,
+                        autoLevelCapture = snapshot.settings.autoLevelCapture,
+                        rollDegrees = snapshot.level.rollDegrees
+                    )
+                    if (!needsGeometry) {
+                        finalUri = MediaStoreHelper.saveJpegFileToGallery(ctx, tempFile, normalName)
+                        finalThumb = finalUri?.let { MediaStoreHelper.loadSampledBitmap(ctx, it, 180) }
+                    } else {
+                        val decoded = decodeSafeForProcessing(tempFile)
+                        if (decoded == null) {
+                            finalUri = MediaStoreHelper.saveJpegFileToGallery(ctx, tempFile, normalName)
+                            finalThumb = finalUri?.let { MediaStoreHelper.loadSampledBitmap(ctx, it, 180) }
+                        } else {
+                            var oriented = ImageEnhancer.applyExifOrientation(decoded, tempFile.absolutePath)
+                            if (oriented !== decoded) decoded.recycle()
+                            if (snapshot.lensFacing == CameraSelector.LENS_FACING_FRONT && snapshot.settings.mirrorFront) {
+                                val prev = oriented
+                                oriented = ImageEnhancer.mirrorHorizontal(oriented)
+                                if (oriented !== prev) prev.recycle()
+                            }
+                            if (snapshot.settings.autoLevelCapture &&
+                                abs(snapshot.level.rollDegrees) >= PhotoCapturePolicy.AUTO_LEVEL_MIN_ROLL_DEGREES
+                            ) {
+                                val roll = snapshot.level.rollDegrees.coerceIn(-30f, 30f)
+                                val prev = oriented
+                                oriented = ImageEnhancer.rotateDegrees(oriented, -roll)
+                                if (oriented !== prev) prev.recycle()
+                            }
+                            val cropped = ImageEnhancer.cropToAspectRatio(oriented, snapshot.settings.aspectRatio)
+                            if (cropped !== oriented) oriented.recycle()
+                            val savedBitmap = cropped
+                            val uri = MediaStoreHelper.saveBitmapToGallery(
+                                context = ctx,
+                                bitmap = savedBitmap,
+                                displayName = normalName,
+                                quality = snapshot.settings.jpegQuality,
+                                exifSourcePath = tempFile.absolutePath,
+                                description = "camera"
+                            )
+                            finalUri = uri
+                            finalThumb = if (uri != null) {
+                                Bitmap.createScaledBitmap(
+                                    savedBitmap,
+                                    180,
+                                    ((savedBitmap.height * 180f) / savedBitmap.width.coerceAtLeast(1)).roundToInt().coerceAtLeast(1),
+                                    true
+                                )
+                            } else null
+                            if (savedBitmap !== finalThumb) savedBitmap.recycle()
+                        }
+                    }
+                    lastOriginalPath = null
+                    lastOriginalForUri = null
+                    lastCaptureRecipe = EnhancementRecipe()
+                    lastCapturePreset = null
+                } else {
                     // Decode safely (caps huge unexpected bitmaps to keep Helio G99 super fast & OOM-free)
                     val decoded = decodeSafeForProcessing(tempFile)
                     if (decoded != null) {
@@ -521,20 +578,36 @@ import kotlin.math.roundToInt
 
                         if (isFip) {
                             fipOriginalBase = oriented
+                            val fipPlan = buildFipPlan(snapshot, liveAnalysis)
+                            val fipStep = snapshot.manual.evStep.takeIf { it > 0f } ?: (1f / 3f)
+                            val baseIdx = fipPlan.frameEvIndices.firstOrNull() ?: snapshot.manual.evIndex
                             val fipFrames = mutableListOf(FipFrame(oriented, FipBracketMath.BASE_EV))
-                            val extraEvs = floatArrayOf(FipBracketMath.SHADOW_EV, FipBracketMath.FILL_EV)
                             for ((idx, ef) in extraFiles.withIndex()) {
                                 val e = decodeAlignedExtra(ef) ?: continue
-                                fipFrames += FipFrame(e, extraEvs.getOrElse(idx) { FipBracketMath.SHADOW_EV })
-                            }
-                            val fusedFip = runCatching {
-                                FipEngine.process(
-                                    frames = fipFrames,
-                                    style = snapshot.settings.fipStyle,
-                                    iso = exifIso,
-                                    shutterSec = exifShutterSec
+                                val frameExif = runCatching {
+                                    ImageEnhancer.readExifExposure(ef.absolutePath)
+                                }.getOrNull()
+                                val extraIdx = fipPlan.frameEvIndices.getOrNull(idx + 1) ?: baseIdx
+                                val fallbackEv = (extraIdx - baseIdx) * fipStep
+                                val relEv = FipBracketMath.relativeExposureEv(
+                                    baseIso = exifExposure.iso,
+                                    baseShutterSec = exifExposure.shutterSec,
+                                    frameIso = frameExif?.iso,
+                                    frameShutterSec = frameExif?.shutterSec,
+                                    fallbackEv = fallbackEv
                                 )
-                            }.getOrNull()
+                                fipFrames += FipFrame(e, relEv)
+                            }
+                            val fusedFip = withContext(Dispatchers.Default) {
+                                runCatching {
+                                    FipEngine.process(
+                                        frames = fipFrames,
+                                        style = snapshot.settings.fipStyle,
+                                        iso = exifIso,
+                                        shutterSec = exifShutterSec
+                                    )
+                                }.getOrNull()
+                            }
                             if (fusedFip != null && fusedFip !== oriented) {
                                 oriented = fusedFip
                             }
@@ -549,7 +622,11 @@ import kotlin.math.roundToInt
                                 val session = MultiFrameProcessor.LightTrailSession(oriented)
                                 for (ef in extraFiles) {
                                     val e = decodeAlignedExtra(ef) ?: continue
-                                    if (!e.isRecycled) runCatching { session.add(e) }
+                                    if (!e.isRecycled) {
+                                        withContext(Dispatchers.Default) {
+                                            runCatching { session.add(e) }
+                                        }
+                                    }
                                     if (!e.isRecycled) e.recycle()
                                 }
                             } else {
@@ -559,11 +636,19 @@ import kotlin.math.roundToInt
                                     frames += e
                                 }
                                 if (frames.size > 1) {
-                                    val nightMode = snapshot.settings.nightMultiFrameEnabled &&
-                                        (snapshot.selectedPreset == PhotoPreset.CLEAN_NIGHT || liveAnalysis.scene == SceneType.LOW_LIGHT)
-                                    val fused = runCatching {
-                                        MultiFrameProcessor.fuse(frames, if (nightMode) MultiFrameProcessor.Mode.NIGHT else MultiFrameProcessor.Mode.HDR_PLUS)
-                                    }.getOrNull()
+                                    val nightMode = PhotoCapturePolicy.wantsNightMultiFrame(
+                                        snapshot.mode,
+                                        snapshot.settings.nightMultiFrameEnabled
+                                    )
+                                    val fused = withContext(Dispatchers.Default) {
+                                        runCatching {
+                                            MultiFrameProcessor.fuse(
+                                                frames,
+                                                if (nightMode) MultiFrameProcessor.Mode.NIGHT
+                                                else MultiFrameProcessor.Mode.HDR_PLUS
+                                            )
+                                        }.getOrNull()
+                                    }
                                     if (fused != null && fused !== oriented) {
                                         oriented.recycle()
                                         oriented = fused
@@ -579,7 +664,11 @@ import kotlin.math.roundToInt
                         // Analyze the actual captured frame (not the preview stream) so Auto IA
                         // reacts to the real exposure, colour cast and scene of the saved photo.
                         val captureAnalysis = if (smartTuning) {
-                            runCatching { ImageEnhancer.analyzeBitmap(oriented, liveAnalysis.faceCount) }.getOrNull() ?: liveAnalysis
+                            withContext(Dispatchers.Default) {
+                                runCatching {
+                                    ImageEnhancer.analyzeBitmap(oriented, liveAnalysis.faceCount)
+                                }.getOrNull()
+                            } ?: liveAnalysis
                         } else {
                             liveAnalysis
                         }
@@ -596,7 +685,23 @@ import kotlin.math.roundToInt
                         } else {
                             EnhancementRecipe()
                         }
-                        val baseRecipe = computedRecipe
+                        val baseRecipe = if (snapshot.selectedPreset == PhotoPreset.AUTO_AI &&
+                            snapshot.settings.smartPostProcess
+                        ) {
+                            val tuned = br.com.camera.app.processing.IsoTuning.applyToRecipe(
+                                noiseReduction = computedRecipe.noiseReduction,
+                                sharpness = computedRecipe.sharpness,
+                                iso = exifIso,
+                                shutterSec = exifShutterSec,
+                                fromExtensionHdrNight = fromExtensionHdrNight
+                            )
+                            computedRecipe.copy(
+                                noiseReduction = tuned.noiseReduction,
+                                sharpness = tuned.sharpness
+                            )
+                        } else {
+                            computedRecipe
+                        }
                         // Portrait mode: bake adjustable DSLR-like background blur (FX 0..16)
                         val recipe = when {
                             isFip -> snapshot.settings.fipStyle.previewRecipe()
@@ -606,19 +711,23 @@ import kotlin.math.roundToInt
                         }
                         portraitFallbackNoFace = false
                         appliedPortraitFx = recipe.portraitFx
-                        val captureEval = PhotoEvaluator.evaluate(oriented, captureAnalysis)
+                        val captureEval = withContext(Dispatchers.Default) {
+                            PhotoEvaluator.evaluate(oriented, captureAnalysis)
+                        }
                         var enhanced = if (isFip || recipe == EnhancementRecipe()) {
                             oriented
                         } else {
-                            ImageEnhancer.applyRecipe(
-                                source = oriented,
-                                recipe = recipe,
-                                faceCount = captureAnalysis.faceCount,
-                                onPortraitFallback = { portraitFallbackNoFace = true },
-                                iso = exifIso,
-                                shutterSec = exifShutterSec,
-                                fromExtensionHdrNight = fromExtensionHdrNight
-                            )
+                            withContext(Dispatchers.Default) {
+                                ImageEnhancer.applyRecipe(
+                                    source = oriented,
+                                    recipe = recipe,
+                                    faceCount = captureAnalysis.faceCount,
+                                    onPortraitFallback = { portraitFallbackNoFace = true },
+                                    iso = exifIso,
+                                    shutterSec = exifShutterSec,
+                                    fromExtensionHdrNight = fromExtensionHdrNight
+                                )
+                            }
                         }
 
                         // Optional Leica/Xiaomi-style signature footer
@@ -639,7 +748,11 @@ import kotlin.math.roundToInt
 
 
                         if (snapshot.settings.colorProfile != br.com.camera.app.processing.ColorProfile.SRGB) {
-                            val profiled = br.com.camera.app.processing.ColorProfileApplier.apply(enhanced, snapshot.settings.colorProfile)
+                            val profiled = withContext(Dispatchers.Default) {
+                                br.com.camera.app.processing.ColorProfileApplier.apply(
+                                    enhanced, snapshot.settings.colorProfile
+                                )
+                            }
                             if (profiled !== enhanced) { enhanced.recycle(); enhanced = profiled }
                         }
 
@@ -690,7 +803,16 @@ import kotlin.math.roundToInt
                         ) {
                             val eval = captureEval
                             val variations = ImageEnhancer.buildAutoVariations(captureAnalysis, recipe.portraitFx)
-                            val variationThumbs = buildVariationThumbs(oriented, variations, captureAnalysis.faceCount)
+                            val studioOriginalSource = fipOriginalBase ?: oriented
+                            val variationThumbs = withContext(Dispatchers.Default) {
+                                buildVariationThumbs(oriented, variations, captureAnalysis.faceCount)
+                            }
+                            val originalPreview = withContext(Dispatchers.Default) {
+                                downscaleForStudio(studioOriginalSource)
+                            }
+                            val editedPreview = withContext(Dispatchers.Default) {
+                                downscaleForStudio(enhanced)
+                            }
                             studioRenderJob?.cancel()
                             studioLut = null
                             cleanupOldStudioOriginals(ctx.cacheDir, lastOriginalPath)
@@ -699,8 +821,8 @@ import kotlin.math.roundToInt
                                 it.copy(
                                     screen = AppScreen.STUDIO,
                                     isStudioWorking = false,
-                                    studioOriginalBitmap = downscaleForStudio(oriented),
-                                    studioEditedBitmap = downscaleForStudio(enhanced),
+                                    studioOriginalBitmap = originalPreview,
+                                    studioEditedBitmap = editedPreview,
                                     studioRecipe = studioBaseRecipe,
                                     studioPreset = snapshot.selectedPreset,
                                     studioAutoBaseRecipe = if (snapshot.selectedPreset == PhotoPreset.AUTO_AI) studioBaseRecipe else null,
@@ -756,7 +878,11 @@ import kotlin.math.roundToInt
                         )
                     }
                     if (finalUri == null && _state.value.pendingCaptures <= 1) {
-                        showToast("Falha ao salvar em Pictures/camera")
+                        showToast(if (snapshot.mode == CameraMode.NORMAL) "Falha ao salvar a foto" else "Falha ao salvar em Pictures/camera")
+                    } else if (snapshot.mode == CameraMode.NORMAL) {
+                        if (_state.value.pendingCaptures <= 1 && finalUri != null) {
+                            showToast("Salva em Pictures/camera")
+                        }
                     } else if (!snapshot.settings.autoOpenStudio && _state.value.pendingCaptures <= 1) {
                         if (snapshot.mode == CameraMode.PORTRAIT && appliedPortraitFx > 0 && portraitFallbackNoFace) {
                             showToast("Retrato salvo, mas sem rosto detectado — fundo não desfocado")
@@ -778,6 +904,18 @@ import kotlin.math.roundToInt
                 extraFiles.forEach { it.delete() }
             }
     }
+
+    private fun buildFipPlan(st: CameraUiState, analysis: LiveAnalysis): FipBracketPlan =
+        FipBracketMath.plan(
+            baseEvIndex = st.manual.evIndex,
+            evStep = st.manual.evStep.takeIf { it > 0f } ?: (1f / 3f),
+            meanLuma = analysis.meanLuma,
+            crushedShadowsPct = analysis.crushedShadowsPct,
+            scene = analysis.scene,
+            clippedHighlightsPct = analysis.clippedHighlightsPct,
+            minEvIndex = st.manual.evMinIndex,
+            maxEvIndex = st.manual.evMaxIndex
+        )
 
     internal fun decodeSafeForProcessing(file: File, maxDimension: Int = 4800): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

@@ -76,6 +76,7 @@ internal fun volumeShutterAllowed(
     !onboardingVisible
 
 internal fun autoPresetForMode(mode: CameraMode, currentPreset: PhotoPreset): PhotoPreset = when (mode) {
+    CameraMode.NORMAL -> PhotoPreset.AUTO_AI
     CameraMode.AUTO_PRO -> PhotoPreset.AUTO_AI
     CameraMode.FIP -> PhotoPreset.FIP_NATURAL
     CameraMode.PORTRAIT -> PhotoPreset.PORTRAIT_WARM

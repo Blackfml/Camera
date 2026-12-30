@@ -62,7 +62,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.rememberCoroutineScope
-import br.com.camera.app.data.FavoritesImportOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,18 +81,16 @@ fun SettingsSheet(
     val scope = rememberCoroutineScope()
     val exportFav = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null && viewModel != null) scope.launch {
-            val ok = runCatching {
+            val result = runCatching {
                 withContext(Dispatchers.IO) {
                     val json = viewModel.exportFavoritesBackup()
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
-                        ?: error("openOutputStream retornou null")
+                    val out = context.contentResolver.openOutputStream(uri)
+                        ?: error("Não foi possível abrir o arquivo")
+                    out.use { it.write(json.toByteArray()) }
                 }
-            }.isSuccess
-            android.widget.Toast.makeText(
-                context,
-                if (ok) "Favoritos exportados" else "Falha ao exportar favoritos",
-                android.widget.Toast.LENGTH_SHORT
-            ).show()
+            }
+            result.onSuccess { viewModel.showToast("Backup exportado") }
+                .onFailure { viewModel.showToast("Falha ao exportar backup: ${it.message ?: "arquivo inválido"}".take(180)) }
         }
     }
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -102,25 +99,18 @@ fun SettingsSheet(
     }
     val importFav = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && viewModel != null) scope.launch {
-            val text = runCatching {
+            val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Não foi possível abrir o arquivo")
+                    viewModel.importFavoritesBackup(text)
                 }
-            }.getOrNull()
-            if (text == null) {
-                android.widget.Toast.makeText(context, "Falha ao ler o arquivo", android.widget.Toast.LENGTH_SHORT).show()
-                return@launch
             }
-            val outcome = runCatching {
-                withContext(Dispatchers.IO) { viewModel.importFavoritesBackup(text) }
-            }.getOrNull()
-            val message = when (outcome) {
-                is FavoritesImportOutcome.Imported -> "Favoritos importados: ${outcome.count}"
-                FavoritesImportOutcome.Empty -> "Nenhuma receita encontrada no arquivo"
-                FavoritesImportOutcome.InvalidJson -> "Arquivo de favoritos inválido"
-                null -> "Falha ao importar favoritos"
+            result.onSuccess { count ->
+                viewModel.showToast(if (count > 0) "Backup importado: $count preset(s)" else "Nenhum preset novo importado")
+            }.onFailure {
+                viewModel.showToast("Falha ao importar backup: ${it.message ?: "arquivo inválido"}".take(180))
             }
-            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -542,8 +532,8 @@ fun SettingsSheet(
             HorizontalDivider(color = CameraColors.GlassBorder)
             Spacer(Modifier.height(10.dp))
             Text("Captura e usabilidade", color = CameraColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            SettingToggle("HDR+ multi-frame", "Combina quadros para recuperar luz e sombra", settings.hdrPlusEnabled) { onUpdate(settings.copy(hdrPlusEnabled = it), true) }
-            SettingToggle("Modo Noite multi-frame", "Fusão temporal para cenas escuras", settings.nightMultiFrameEnabled) { onUpdate(settings.copy(nightMultiFrameEnabled = it), true) }
+            SettingToggle("HDR+ multi-frame (3 fotos)", "Opcional: só cenas estáticas; aumenta o tempo de captura", settings.hdrPlusEnabled) { onUpdate(settings.copy(hdrPlusEnabled = it), true) }
+            SettingToggle("Modo Noite multi-frame", "Fusão de 3 fotos no modo NOITE para cenas escuras", settings.nightMultiFrameEnabled) { onUpdate(settings.copy(nightMultiFrameEnabled = it), true) }
             SettingToggle("Preview AGSL", "Realce em GPU no visor (Android 13+)", settings.agslPreview) { onUpdate(settings.copy(agslPreview = it), false) }
             if (diagnostics.supportsRawDng) {
                 SettingToggle("RAW / DNG", "Salva também o negativo RAW quando disponível", settings.rawDngEnabled) { onUpdate(settings.copy(rawDngEnabled = it), true) }
@@ -567,11 +557,11 @@ fun SettingsSheet(
             Spacer(Modifier.height(12.dp))
             HorizontalDivider(color = CameraColors.GlassBorder)
             Spacer(Modifier.height(10.dp))
-            Text("Backup de receitas favoritas", color = CameraColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("Backup de presets (receitas e LUTs)", color = CameraColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 val exportPress = remember { MutableInteractionSource() }
                 Button(
-                    onClick = { exportFav.launch("camera_favoritos.json") },
+                    onClick = { exportFav.launch("camera_presets_backup.json") },
                     colors = ButtonDefaults.buttonColors(containerColor = CameraColors.SurfaceElevated),
                     shape = RoundedCornerShape(10.dp),
                     interactionSource = exportPress,

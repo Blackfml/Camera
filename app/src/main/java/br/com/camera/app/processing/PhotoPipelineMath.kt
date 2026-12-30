@@ -167,6 +167,86 @@ internal object ToneMath {
             CB_MASK_LUT[skinLutIndex(cb)] *
             LUMA_MASK_LUT[skinLutIndex(y)]
     }
+
+    fun skinMaskYCbCr(y255: Float, cb255: Float, cr255: Float): Float =
+        CR_MASK_LUT[skinLutIndex(cr255)] *
+            CB_MASK_LUT[skinLutIndex(cb255)] *
+            LUMA_MASK_LUT[skinLutIndex(y255)]
+
+    fun splitToneVector(hue: Float): FloatArray {
+        val h = ((hue % 1f) + 1f) % 1f
+        val r = kotlin.math.cos(2.0 * Math.PI * (h - 0f)).toFloat()
+        val g = kotlin.math.cos(2.0 * Math.PI * (h - 0.33333334f)).toFloat()
+        val b = kotlin.math.cos(2.0 * Math.PI * (h - 0.6666667f)).toFloat()
+        val luma = 0.299f * r + 0.587f * g + 0.114f * b
+        return floatArrayOf(r - luma, g - luma, b - luma)
+    }
+
+    fun applySplitTone(
+        rf: Float,
+        gf: Float,
+        bf: Float,
+        shadowHue: Float,
+        shadowSat: Float,
+        highlightHue: Float,
+        highlightSat: Float
+    ): FloatArray {
+        val lumN = ((0.299f * rf + 0.587f * gf + 0.114f * bf) / 255f).coerceIn(0f, 1f)
+        val shadowMask = (1f - lumN) * (1f - lumN)
+        val highMask = lumN * lumN
+        var r = rf
+        var g = gf
+        var b = bf
+        if (abs(shadowSat) > 0.005f) {
+            val vec = splitToneVector(shadowHue)
+            val s = shadowSat * shadowMask * 70f
+            r += vec[0] * s
+            g += vec[1] * s
+            b += vec[2] * s
+        }
+        if (abs(highlightSat) > 0.005f) {
+            val vec = splitToneVector(highlightHue)
+            val s = highlightSat * highMask * 70f
+            r += vec[0] * s
+            g += vec[1] * s
+            b += vec[2] * s
+        }
+        return floatArrayOf(r, g, b)
+    }
+}
+
+internal object ParallelRows {
+    private const val MAX_WORKERS = 4
+    private val executor = java.util.concurrent.Executors.newFixedThreadPool(MAX_WORKERS) { runnable ->
+        Thread(runnable, "camera-rows").apply { isDaemon = true }
+    }
+
+    fun forEachBand(rows: Int, block: (band: Int, start: Int, end: Int) -> Unit) {
+        if (rows <= 0) return
+        val workers = minOf(MAX_WORKERS, rows)
+        if (workers == 1) {
+            block(0, 0, rows)
+            return
+        }
+        val futures = ArrayList<java.util.concurrent.Future<*>>(workers)
+        for (band in 0 until workers) {
+            val start = band * rows / workers
+            val end = (band + 1) * rows / workers
+            futures += executor.submit { block(band, start, end) }
+        }
+        var failure: Throwable? = null
+        for (future in futures) {
+            try {
+                future.get()
+            } catch (e: java.util.concurrent.ExecutionException) {
+                if (failure == null) failure = e.cause ?: e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                if (failure == null) failure = e
+            }
+        }
+        failure?.let { throw it }
+    }
 }
 
 internal object IsoTuning {

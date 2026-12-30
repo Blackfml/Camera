@@ -52,7 +52,9 @@ internal object FipBracketMath {
         crushedShadowsPct: Float,
         scene: SceneType,
         clippedHighlightsPct: Float,
-        fillEnabled: Boolean = true
+        fillEnabled: Boolean = true,
+        minEvIndex: Int? = null,
+        maxEvIndex: Int? = null
     ): FipBracketPlan {
         val step = if (evStep > 0f) evStep else 1f / 3f
         val bias = highlightBiasEv(scene, clippedHighlightsPct)
@@ -62,8 +64,10 @@ internal object FipBracketMath {
             if (fillEnabled && needsFill(meanLuma, crushedShadowsPct, scene)) add(FILL_EV)
         }
         val baseIndex = baseEvIndex + (bias / step).roundToInt()
+        val lower = minEvIndex ?: Int.MIN_VALUE
+        val upper = maxEvIndex ?: Int.MAX_VALUE
         val pairs = offsets
-            .map { it to baseIndex + (it / step).roundToInt() }
+            .map { it to (baseIndex + (it / step).roundToInt()).coerceIn(lower, upper) }
             .distinctBy { it.second }
         return FipBracketPlan(
             highlightBiasEv = bias,
@@ -71,23 +75,47 @@ internal object FipBracketMath {
             frameEvIndices = pairs.map { it.second }
         )
     }
+
+    fun relativeExposureEv(
+        baseIso: Int?,
+        baseShutterSec: Float?,
+        frameIso: Int?,
+        frameShutterSec: Float?,
+        fallbackEv: Float
+    ): Float {
+        if (baseIso == null || baseIso <= 0 || frameIso == null || frameIso <= 0) return fallbackEv
+        if (baseShutterSec == null || baseShutterSec <= 0f ||
+            frameShutterSec == null || frameShutterSec <= 0f
+        ) return fallbackEv
+        val ratio = (frameIso.toDouble() * frameShutterSec.toDouble()) /
+            (baseIso.toDouble() * baseShutterSec.toDouble())
+        if (!ratio.isFinite() || ratio <= 0.0) return fallbackEv
+        return log2(ratio.toFloat()).coerceIn(-6f, 6f)
+    }
 }
 
 internal object FipToneMath {
     const val GAMMA = 2.2f
+    const val DETAIL_WEIGHT = 0.60f
+    const val BROAD_COMPRESSION = 0.82f
+    const val SHADOW_MAX_GAIN = 2.8f
+    private const val SHADOW_GAIN_FLOOR = 1.25f
+    private const val SHADOW_TOE_KNEE = 0.035f
+    private const val TARGET_MEAN_MIN = 0.003f
+    private const val TARGET_MEAN_MAX = 0.84f
     private const val ENCODE_LUT_SIZE = 4096
 
     private val ENCODE_LUT = FloatArray(ENCODE_LUT_SIZE + 1) { i ->
-        (i.toFloat() / ENCODE_LUT_SIZE).pow(1f / GAMMA)
+        ColorSpaceMath.linearToSrgb(i.toFloat() / ENCODE_LUT_SIZE)
     }
 
-    fun srgbDecode(v: Float): Float = v.coerceIn(0f, 1f).pow(GAMMA)
-
-    fun srgbEncode(v: Float): Float {
-        if (v <= 0f) return 0f
-        if (v >= 1f) return 1f
-        return ENCODE_LUT[(v * ENCODE_LUT_SIZE).roundToInt().coerceIn(0, ENCODE_LUT_SIZE)]
+    internal val SRGB8_TO_LINEAR_LUT = FloatArray(256) { i ->
+        ColorSpaceMath.srgbToLinear(i / 255f)
     }
+
+    fun srgbDecode(v: Float): Float = ColorSpaceMath.srgbToLinear(v)
+
+    fun srgbEncode(v: Float): Float = encodeUnit(v)
 
     fun encodeUnit(linear: Float): Float {
         if (linear <= 0f) return 0f
@@ -103,6 +131,60 @@ internal object FipToneMath {
         if (linear <= knee) return linear
         val span = (1f - knee).coerceAtLeast(0.01f)
         return knee + span * (1f - exp(-(linear - knee) / span))
+    }
+
+    fun filmicShoulderColor(r: Float, g: Float, b: Float, out: FloatArray) {
+        val rr = r.coerceAtLeast(0f)
+        val gg = g.coerceAtLeast(0f)
+        val bb = b.coerceAtLeast(0f)
+        val lum = luminanceLinear(rr, gg, bb)
+        if (lum <= 1e-7f) {
+            out[0] = 0f
+            out[1] = 0f
+            out[2] = 0f
+            return
+        }
+        val scale = filmicShoulder(lum) / lum
+        out[0] = rr * scale
+        out[1] = gg * scale
+        out[2] = bb * scale
+    }
+
+    fun targetGlobalMean(globalMean: Float): Float {
+        val mean = globalMean.coerceAtLeast(0f)
+        val shaped = when {
+            mean < 0.12f -> mean * 1.12f + 0.002f
+            mean > 0.55f -> 0.55f + (mean - 0.55f) * 0.90f
+            else -> mean
+        }
+        return shaped.coerceIn(TARGET_MEAN_MIN, TARGET_MEAN_MAX)
+    }
+
+    fun mappedLuminance(
+        fy: Float,
+        localLog: Float,
+        globalLog: Float,
+        targetLog: Float
+    ): Float {
+        val f = fy.coerceAtLeast(1e-6f)
+        val detailLog = (log2(f) - localLog).coerceIn(-3f, 3f)
+        val broadLog = (localLog - globalLog).coerceIn(-7f, 5f)
+        val outLog = targetLog + detailLog * DETAIL_WEIGHT + broadLog * BROAD_COMPRESSION
+        return 2f.pow(outLog).coerceIn(0f, 8f)
+    }
+
+    fun shadowLimitedScale(fy: Float, mappedY: Float): Float {
+        if (fy <= 1e-6f) return 0f
+        val raw = mappedY / fy
+        val toe = smoothstep(0f, SHADOW_TOE_KNEE, fy)
+        val allowed = SHADOW_GAIN_FLOOR + (SHADOW_MAX_GAIN - SHADOW_GAIN_FLOOR) * toe
+        return raw.coerceIn(0f, allowed)
+    }
+
+    fun wbGreenGain(meanR: Float, meanG: Float, meanB: Float): Float {
+        if (meanG <= 1e-4f) return 1f
+        val ratio = ((meanR + meanB) / (2f * meanG)).coerceIn(0.85f, 1.15f)
+        return ratio.pow(0.22f).coerceIn(0.975f, 1.025f)
     }
 
     fun contrastCurve(v: Float, contrast: Float): Float {
@@ -126,12 +208,8 @@ internal object FipToneMath {
         return t * t * (3f - 2f * t)
     }
 
-    fun skinMaskYCbCr(y255: Float, cb255: Float, cr255: Float): Float {
-        val crMask = smoothstep(132f, 141f, cr255) * (1f - smoothstep(170f, 184f, cr255))
-        val cbMask = smoothstep(70f, 84f, cb255) * (1f - smoothstep(124f, 134f, cb255))
-        val lumaMask = smoothstep(28f, 58f, y255) * (1f - smoothstep(222f, 248f, y255))
-        return crMask * cbMask * lumaMask
-    }
+    fun skinMaskYCbCr(y255: Float, cb255: Float, cr255: Float): Float =
+        ToneMath.skinMaskYCbCr(y255, cb255, cr255)
 
     fun luminanceLinear(r: Float, g: Float, b: Float): Float =
         0.2126f * r + 0.7152f * g + 0.0722f * b
@@ -155,7 +233,7 @@ internal object FipStyleTuning {
     fun params(style: FipStyle): FipStyleParams = when (style) {
         FipStyle.DEFAULT -> FipStyleParams(
             contrast = 0.06f, shadowLift = 0.015f, highlightTame = 0.015f,
-            vibrance = 0.05f, saturation = 0f, warmth = 0.012f,
+            vibrance = 0.05f, saturation = 0f, warmth = 0f,
             clarity = 1f, sharpness = 1f
         )
         FipStyle.RICH_CONTRAST -> FipStyleParams(

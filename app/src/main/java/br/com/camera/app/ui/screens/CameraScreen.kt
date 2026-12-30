@@ -112,6 +112,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.viewinterop.AndroidView
 import br.com.camera.app.model.CameraMode
 import br.com.camera.app.model.CoachingTip
+import br.com.camera.app.model.EnhancementRecipe
 import br.com.camera.app.model.FlashOption
 import br.com.camera.app.model.GridOverlayType
 import br.com.camera.app.model.PhotoPreset
@@ -179,6 +180,7 @@ fun CameraScreen(
     var flashAlpha by remember { mutableStateOf(0f) }
 
     val isVideoMode = state.mode == CameraMode.VIDEO
+    val isNormalMode = state.mode == CameraMode.NORMAL
     val videoAccent = CameraColors.Danger
     val motion3DEnabled = motion3DAllowed(
         isRecording = state.isRecording,
@@ -198,8 +200,9 @@ fun CameraScreen(
     )
     val topStatusPillVisible = state.isRecording ||
         (state.settings.coachingEnabled && !state.coachHudDismissed)
-    val enhancePreview = state.settings.smartPostProcess && !isVideoMode
+    val enhancePreview = state.settings.smartPostProcess && !isVideoMode && !isNormalMode
     val previewRecipe = when {
+        isNormalMode -> EnhancementRecipe()
         state.mode == CameraMode.FIP -> state.settings.fipStyle.previewRecipe()
         state.selectedPreset == PhotoPreset.AUTO_AI -> state.autoAiPreviewRecipe
         else -> state.selectedPreset.baseRecipe
@@ -545,7 +548,7 @@ fun CameraScreen(
                             .background(CameraColors.GlassPill)
                             .padding(horizontal = 7.dp, vertical = 3.dp)
                     )
-                } else {
+                } else if (!isNormalMode) {
                     val autoRecipe = state.autoAiPreviewRecipe
                     val autoHints = buildList {
                         if (autoRecipe.dehaze > 0.08f) add("−Névoa")
@@ -657,7 +660,7 @@ fun CameraScreen(
                     Spacer(Modifier.height(2.dp))
                 }
 
-                AnimatedVisibility(visible = state.showPresetStrip) {
+                AnimatedVisibility(visible = state.showPresetStrip && !isNormalMode) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -676,7 +679,7 @@ fun CameraScreen(
                         )
                     }
                 }
-                AnimatedVisibility(visible = state.showProSliders) {
+                AnimatedVisibility(visible = state.showProSliders && !isNormalMode) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -779,7 +782,7 @@ fun CameraScreen(
                             onClick = viewModel::openTipsLibrary
                         )
                     } else {
-                        if (state.mode != CameraMode.FIP) {
+                        if (state.mode != CameraMode.FIP && !isNormalMode) {
                             MiniToolButton(
                                 iconRotation = uiIconRotation,
                                 icon = Icons.Rounded.AutoAwesome,
@@ -805,7 +808,11 @@ fun CameraScreen(
                         MiniToolButton(
                             iconRotation = uiIconRotation,
                             icon = Icons.Rounded.Lightbulb,
-                            label = if (state.mode == CameraMode.FIP) "Dicas FIP" else "Dicas Pro",
+                            label = when {
+                                state.mode == CameraMode.FIP -> "Dicas FIP"
+                                isNormalMode -> "Dicas"
+                                else -> "Dicas Pro"
+                            },
                             active = false,
                             onClick = viewModel::openTipsLibrary
                         )
@@ -1163,7 +1170,7 @@ fun CameraScreen(
                         modifier = Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(if (state.settings.smartPostProcess) CameraColors.Emerald else CameraColors.TextMuted)
+                            .background(if (state.settings.smartPostProcess && !isNormalMode) CameraColors.Emerald else CameraColors.TextMuted)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(

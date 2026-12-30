@@ -82,6 +82,7 @@ import br.com.camera.app.processing.KelvinWhiteBalance
 import br.com.camera.app.processing.ManualBracketExposure
 import br.com.camera.app.processing.ManualExposurePair
 import br.com.camera.app.processing.ManualExposureSolver
+import br.com.camera.app.processing.PhotoCapturePolicy
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.io.FileOutputStream
@@ -117,6 +118,15 @@ class CameraController(
     @Volatile private var peakingMaskEnabled: Boolean = false
     @Volatile private var lastMeteredIso: Int? = null
     @Volatile private var lastMeteredShutterNs: Long? = null
+    @Volatile private var lastColorCorrectionTransform: ColorSpaceTransform? = null
+    @Volatile private var manualKelvinActive: Boolean = false
+    private val fallbackColorCorrectionTransform = ColorSpaceTransform(
+        arrayOf(
+            Rational(139, 100), Rational(-23, 100), Rational(-16, 100),
+            Rational(-35, 100), Rational(145, 100), Rational(-10, 100),
+            Rational(-7, 100), Rational(-20, 100), Rational(127, 100)
+        )
+    )
     private var analysisAnalyzer: FrameAnalyzer? = null
     private var selectedCameraId: String? = null
     var manualFocusMaxDiopters: Float = 0f
@@ -169,7 +179,7 @@ class CameraController(
         get() = aeAfLocked
 
     private var currentLensFacing: Int = CameraSelector.LENS_FACING_BACK
-    private var currentMode: CameraMode = CameraMode.AUTO_PRO
+    private var currentMode: CameraMode = CameraMode.NORMAL
     private var nightFpsRange: Range<Int>? = null
     private var videoFpsRange: Range<Int>? = null
     private var usingNightExtension: Boolean = false
@@ -565,6 +575,11 @@ class CameraController(
                     result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0L }?.let {
                         lastMeteredShutterNs = it
                     }
+                    if (!manualKelvinActive) {
+                        result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)
+                            ?.takeIf { isUsableCcm(it) }
+                            ?.let { lastColorCorrectionTransform = it }
+                    }
                     if (!faceStatsSupported) return
                     val faces = result.get(CaptureResult.STATISTICS_FACES) ?: return
                     val crop = result.get(CaptureResult.SCALER_CROP_REGION)
@@ -595,9 +610,17 @@ class CameraController(
         val capture: ImageCapture? = if (isVideoMode) {
             null
         } else {
+            val latencyProfile = PhotoCapturePolicy.resolveLatencyProfile(
+                mode = mode,
+                rawDngEnabled = rawDngEnabled,
+                usingUltraHdr = usingUltraHdr,
+                usingUltraWide = usingWide,
+                zslSupported = isZslSupported(stillCameraInfo)
+            )
+            val fastCapture = latencyProfile != PhotoCapturePolicy.LatencyProfile.MAXIMIZE_QUALITY
             val captureBuilder = ImageCapture.Builder()
                 .setResolutionSelector(captureSelector)
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setCaptureMode(captureModeForLatency(latencyProfile))
                 .setJpegQuality(jpegQuality.coerceIn(85, 100))
                 .setOutputFormat(
                     when {
@@ -635,24 +658,24 @@ class CameraController(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                 )
-                captureInterop.setCaptureRequestOption(
-                    CaptureRequest.HOT_PIXEL_MODE,
-                    CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
-                )
-                captureInterop.setCaptureRequestOption(
-                    CaptureRequest.EDGE_MODE,
-                    if (mode == CameraMode.FIP) CaptureRequest.EDGE_MODE_FAST
-                    else CaptureRequest.EDGE_MODE_HIGH_QUALITY
-                )
-                captureInterop.setCaptureRequestOption(
-                    CaptureRequest.NOISE_REDUCTION_MODE,
-                    if (mode == CameraMode.FIP) CaptureRequest.NOISE_REDUCTION_MODE_FAST
-                    else CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
-                )
-                captureInterop.setCaptureRequestOption(
-                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
-                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
-                )
+                if (!fastCapture) {
+                    captureInterop.setCaptureRequestOption(
+                        CaptureRequest.HOT_PIXEL_MODE,
+                        CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
+                    )
+                    captureInterop.setCaptureRequestOption(
+                        CaptureRequest.EDGE_MODE,
+                        CaptureRequest.EDGE_MODE_HIGH_QUALITY
+                    )
+                    captureInterop.setCaptureRequestOption(
+                        CaptureRequest.NOISE_REDUCTION_MODE,
+                        CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                    )
+                    captureInterop.setCaptureRequestOption(
+                        CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                        CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                    )
+                }
             }
             captureBuilder.build()
         }
@@ -756,6 +779,8 @@ class CameraController(
 
         lastMeteredIso = null
         lastMeteredShutterNs = null
+        lastColorCorrectionTransform = null
+        manualKelvinActive = activeManualSettings.kelvin != null && !usingUltraWideLens
         val initialPreviewRotation = previewView.display?.rotation ?: Surface.ROTATION_0
         previewTargetRotation = initialPreviewRotation
         runCatching { preview.targetRotation = initialPreviewRotation }
@@ -947,7 +972,9 @@ class CameraController(
             CameraMode.NIGHT -> if (isNightExtensionAvailable) ExtensionMode.NIGHT else null
             // Portrait uses the built-in software bokeh (FX 0..16) so blur keeps adjustable
             CameraMode.PORTRAIT -> null
-            CameraMode.AUTO_PRO -> if (isHdrExtensionAvailable) ExtensionMode.HDR else null
+            CameraMode.NORMAL -> null
+            // Auto IA is single-frame by default; OEM HDR extensions add their own latency.
+            CameraMode.AUTO_PRO -> null
             CameraMode.FIP -> null
             CameraMode.MANUAL -> null
             CameraMode.VIDEO -> null
@@ -955,6 +982,34 @@ class CameraController(
         return runCatching {
             ext.getExtensionEnabledCameraSelector(baseSelector, desiredExtension)
         }.getOrDefault(baseSelector)
+    }
+
+    private fun isZslSupported(info: CameraInfo?): Boolean =
+        info != null && runCatching { info.isZslSupported() }.getOrDefault(false)
+
+    private fun captureModeForLatency(profile: PhotoCapturePolicy.LatencyProfile): Int = when (profile) {
+        PhotoCapturePolicy.LatencyProfile.ZERO_SHUTTER_LAG -> ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+        PhotoCapturePolicy.LatencyProfile.MINIMIZE_LATENCY -> ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+        PhotoCapturePolicy.LatencyProfile.MAXIMIZE_QUALITY -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+    }
+
+    private fun isUsableCcm(transform: ColorSpaceTransform): Boolean {
+        var diagSum = 0f
+        var diagDiff = 0f
+        var offSum = 0f
+        for (row in 0..2) {
+            for (col in 0..2) {
+                val v = transform.getElement(row, col).toFloat()
+                if (!v.isFinite()) return false
+                if (row == col) {
+                    diagSum += abs(v)
+                    diagDiff += abs(v - 1f)
+                } else {
+                    offSum += abs(v)
+                }
+            }
+        }
+        return diagSum > 0.2f && (diagDiff > 0.02f || offSum > 0.01f)
     }
 
     private fun reapplyActiveControls() {
@@ -1297,6 +1352,7 @@ class CameraController(
         isManualMode: Boolean
     ) {
         val kelvin = manual.kelvin?.coerceIn(2000, 9000)
+        manualKelvinActive = kelvin != null
         if (kelvin != null) {
             val gains = KelvinWhiteBalance.gains(kelvin)
             builder.setCaptureRequestOption(
@@ -1313,13 +1369,7 @@ class CameraController(
             )
             builder.setCaptureRequestOption(
                 CaptureRequest.COLOR_CORRECTION_TRANSFORM,
-                ColorSpaceTransform(
-                    arrayOf(
-                        Rational(1, 1), Rational(0, 1), Rational(0, 1),
-                        Rational(0, 1), Rational(1, 1), Rational(0, 1),
-                        Rational(0, 1), Rational(0, 1), Rational(1, 1)
-                    )
-                )
+                lastColorCorrectionTransform ?: fallbackColorCorrectionTransform
             )
         } else {
             val awbMode = when (manual.wbMode) {
@@ -1390,6 +1440,7 @@ class CameraController(
         // apply EV through CameraX and let it handle AWB/AF.
         if (usingUltraWideLens) {
             sensorManualActive = false
+            manualKelvinActive = false
             activeManualExposurePair = null
             val range = activeEvRange
             if (range.lower != 0 || range.upper != 0) {

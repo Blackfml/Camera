@@ -12,8 +12,8 @@ android {
         applicationId = "br.com.camera.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.9.0"
+        versionCode = 17
+        versionName = "1.9.1"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -117,4 +117,5 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("net.sf.kxml:kxml2:2.3.0")
 }
