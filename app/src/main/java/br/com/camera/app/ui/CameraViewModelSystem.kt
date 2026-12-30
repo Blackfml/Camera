@@ -1,9 +1,12 @@
 package br.com.camera.app.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.speech.tts.TextToSpeech
 import android.view.OrientationEventListener
 import android.view.Surface
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewModelScope
 import br.com.camera.app.model.CameraMode
 import br.com.camera.app.model.LongExposureMode
@@ -28,6 +31,11 @@ internal fun surfaceRotationForOrientationDegrees(degrees: Int): Int = when (nor
     internal fun CameraViewModel.stopSensors() {
         levelSensor.stop()
         orientationListener?.disable()
+        stopHandsFreeListeners()
+    }
+
+    internal fun CameraViewModel.stopHandsFreeListeners() {
+        voiceListener?.stop()
         clapDetector?.stop()
     }
 
@@ -49,50 +57,67 @@ internal fun surfaceRotationForOrientationDegrees(degrees: Int): Int = when (nor
 
     internal fun CameraViewModel.updateHandsFree() {
         val st = _state.value
-        val onCamera = st.screen == AppScreen.CAMERA
-        val voiceActive = onCamera && st.settings.voiceCommands && (!st.isRecording || st.isTimelapseActive)
-        if (voiceActive) {
-            if (voiceListener == null) voiceListener = VoiceCommandListener(getApplication()) { cmd ->
-                val cur = _state.value
-                if (cur.screen != AppScreen.CAMERA || !cur.isCameraReady || cur.isCapturing) return@VoiceCommandListener
-                when (cmd) {
-                    "photo" -> when {
-                        cur.isTimelapseActive -> showToast("Timelapse em andamento — diga \"parar\"")
-                        cur.isRecording || cur.mode == CameraMode.VIDEO -> showToast("Diga \"vídeo\" para gravar ou pare a gravação")
-                        else -> onShutterClicked()
-                    }
-                    "flip" -> if (!cur.isRecording) switchLens() else showToast("Pare a gravação para trocar a câmera")
-                    "video" -> {
-                        if (cur.isRecording) showToast("Já está gravando — diga \"parar\"")
-                        else {
-                            if (cur.mode != CameraMode.VIDEO) setMode(CameraMode.VIDEO)
-                            showToast("Modo vídeo ativado — toque para gravar")
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val action = resolveHandsFreeAction(
+            screen = st.screen,
+            voiceCommands = st.settings.voiceCommands,
+            handFreeCapture = st.settings.handFreeCapture,
+            isRecording = st.isRecording,
+            isTimelapseActive = st.isTimelapseActive,
+            isCameraReady = st.isCameraReady,
+            hasMicPermission = hasMicPermission
+        )
+        when (action) {
+            HandsFreeAction.VOICE -> {
+                if (voiceListener == null) voiceListener = VoiceCommandListener(getApplication()) { cmd ->
+                    val cur = _state.value
+                    if (cur.screen != AppScreen.CAMERA || !cur.isCameraReady || cur.isCapturing ||
+                        cur.isTimelapseEncoding || cur.isHevcEncoding ||
+                        (cur.isRecording && !cur.isTimelapseActive)
+                    ) return@VoiceCommandListener
+                    when (cmd) {
+                        "photo" -> when {
+                            cur.isTimelapseActive -> showToast("Timelapse em andamento — diga \"parar\"")
+                            cur.isRecording || cur.mode == CameraMode.VIDEO -> showToast("Diga \"vídeo\" para gravar ou pare a gravação")
+                            else -> onShutterClicked()
+                        }
+                        "flip" -> if (!cur.isRecording) switchLens() else showToast("Pare a gravação para trocar a câmera")
+                        "video" -> {
+                            if (cur.isRecording) showToast("Já está gravando — diga \"parar\"")
+                            else {
+                                if (cur.mode != CameraMode.VIDEO) setMode(CameraMode.VIDEO)
+                                showToast("Modo vídeo ativado — toque para gravar")
+                            }
+                        }
+                        "stop" -> when {
+                            cur.isTimelapseActive -> stopTimelapseRecording()
+                            cur.isRecording -> showToast("Gravação com áudio: use o botão para parar")
                         }
                     }
-                    "stop" -> when {
-                        cur.isTimelapseActive -> stopTimelapseRecording()
-                        cur.isRecording -> showToast("Gravação com áudio: use o botão para parar")
-                    }
                 }
+                voiceListener?.start()
+                clapDetector?.stop()
             }
-            voiceListener?.start()
-            clapDetector?.stop()
-        } else {
-            voiceListener?.stop()
-            // Palmas funcionam em modos sem áudio; quando há voz ativa, o reconhecedor
-            // ocupa o microfone e as palmas ficam desativadas para evitar conflito.
-            val clapActive = onCamera && st.settings.handFreeCapture && !voiceActive &&
-                (!st.isRecording || st.isTimelapseActive)
-            if (clapActive) {
+            HandsFreeAction.CLAP -> {
+                voiceListener?.stop()
+                // Palmas funcionam em modos sem áudio; quando há voz ativa, o reconhecedor
+                // ocupa o microfone e as palmas ficam desativadas para evitar conflito.
                 if (clapDetector == null) clapDetector = HandsFreeClapDetector(getApplication(), viewModelScope) {
                     val s = _state.value
-                    if (s.screen == AppScreen.CAMERA && s.isCameraReady && !s.isCapturing && s.countdownRemaining == 0 &&
-                        (!s.isRecording || (s.isTimelapseActive && !s.isRecordingPaused))) {
+                    if (s.screen == AppScreen.CAMERA && s.isCameraReady && !s.isCapturing &&
+                        !s.isTimelapseEncoding && !s.isHevcEncoding &&
+                        s.countdownRemaining == 0 &&
+                        (!s.isRecording || (s.isTimelapseActive && !s.isRecordingPaused))
+                    ) {
                         if (s.isTimelapseActive) showToast("Timelapse em andamento — use o botão para parar") else onShutterClicked()
                     }
                 }
                 clapDetector?.start()
-            } else clapDetector?.stop()
+            }
+            HandsFreeAction.NONE -> stopHandsFreeListeners()
         }
     }
 

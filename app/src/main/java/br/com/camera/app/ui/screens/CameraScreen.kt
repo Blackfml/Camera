@@ -5,20 +5,25 @@ import br.com.camera.app.ui.*
 
 import androidx.activity.compose.BackHandler
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -76,6 +81,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,18 +91,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -104,6 +112,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.viewinterop.AndroidView
 import br.com.camera.app.model.CameraMode
 import br.com.camera.app.model.CoachingTip
+import br.com.camera.app.model.EnhancementRecipe
 import br.com.camera.app.model.FlashOption
 import br.com.camera.app.model.GridOverlayType
 import br.com.camera.app.model.PhotoPreset
@@ -123,8 +132,12 @@ import br.com.camera.app.ui.components.FrontFlashRing
 import br.com.camera.app.ui.components.HorizonLevelOverlay
 import br.com.camera.app.ui.components.MiniHistogram
 import br.com.camera.app.ui.components.FipStyleBar
+import br.com.camera.app.ui.components.LocalMotion3D
 import br.com.camera.app.ui.components.PresetCarouselBar
 import br.com.camera.app.ui.components.ProControlsBar
+import br.com.camera.app.ui.components.glow
+import br.com.camera.app.ui.components.press3d
+import br.com.camera.app.ui.components.pressScale
 import br.com.camera.app.ui.theme.CameraColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -148,6 +161,9 @@ fun CameraScreen(
     )
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
+    DisposableEffect(Unit) {
+        onDispose { viewModel.releaseCamera() }
+    }
     var sunPrediction by remember { mutableStateOf(SunLightPredictor.predictForDevice(context)) }
 
     LaunchedEffect(Unit) {
@@ -164,11 +180,29 @@ fun CameraScreen(
     var flashAlpha by remember { mutableStateOf(0f) }
 
     val isVideoMode = state.mode == CameraMode.VIDEO
+    val isNormalMode = state.mode == CameraMode.NORMAL
     val videoAccent = CameraColors.Danger
+    val motion3DEnabled = motion3DAllowed(
+        isRecording = state.isRecording,
+        isTimelapseActive = state.isTimelapseActive,
+        isTimelapseEncoding = state.isTimelapseEncoding,
+        isHevcEncoding = state.isHevcEncoding
+    )
+    val presetLid by animateFloatAsState(
+        targetValue = if (state.showPresetStrip) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "presetLid"
+    )
+    val proLid by animateFloatAsState(
+        targetValue = if (state.showProSliders) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "proLid"
+    )
     val topStatusPillVisible = state.isRecording ||
         (state.settings.coachingEnabled && !state.coachHudDismissed)
-    val enhancePreview = state.settings.smartPostProcess && !isVideoMode
+    val enhancePreview = state.settings.smartPostProcess && !isVideoMode && !isNormalMode
     val previewRecipe = when {
+        isNormalMode -> EnhancementRecipe()
         state.mode == CameraMode.FIP -> state.settings.fipStyle.previewRecipe()
         state.selectedPreset == PhotoPreset.AUTO_AI -> state.autoAiPreviewRecipe
         else -> state.selectedPreset.baseRecipe
@@ -192,6 +226,7 @@ fun CameraScreen(
 
     val animatedFlash by animateFloatAsState(targetValue = flashAlpha, label = "shutterFlash")
 
+    CompositionLocalProvider(LocalMotion3D provides motion3DEnabled) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -513,7 +548,7 @@ fun CameraScreen(
                             .background(CameraColors.GlassPill)
                             .padding(horizontal = 7.dp, vertical = 3.dp)
                     )
-                } else {
+                } else if (!isNormalMode) {
                     val autoRecipe = state.autoAiPreviewRecipe
                     val autoHints = buildList {
                         if (autoRecipe.dehaze > 0.08f) add("−Névoa")
@@ -592,29 +627,6 @@ fun CameraScreen(
                 }
             }
 
-            // === EXPANDABLE PRESET OR PRO CONTROLS STRIP ===
-            AnimatedVisibility(visible = state.showPresetStrip) {
-                PresetCarouselBar(
-                    selectedPreset = state.selectedPreset,
-                    onSelect = viewModel::selectPreset
-                )
-            }
-            AnimatedVisibility(visible = state.showProSliders) {
-                ProControlsBar(
-                    manual = state.manual,
-                    isoRange = state.isoRange,
-                    shutterRangeNs = state.shutterRangeNs,
-                    supportsManualSensor = state.supportsManualSensor,
-                    onEvChange = viewModel::setEvIndex,
-                    onIsoChange = viewModel::setManualIso,
-                    onShutterChange = viewModel::setManualShutter,
-                    onWbChange = viewModel::setWbMode,
-                    onFocusChange = viewModel::setManualFocus,
-                    onKelvinChange = viewModel::setKelvin,
-                    onReset = viewModel::resetManualSettings
-                )
-            }
-
             // === BOTTOM DECK: MODES + SHUTTER + ACTIONS (overlaid on preview with gradient scrim) ===
             Column(
                 modifier = Modifier
@@ -648,53 +660,65 @@ fun CameraScreen(
                     Spacer(Modifier.height(2.dp))
                 }
 
-                // Mode Switcher Row
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val compactModes = maxWidth < 390.dp
-                    Row(
+                AnimatedVisibility(visible = state.showPresetStrip && !isNormalMode) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
+                            .graphicsLayer {
+                                val progress = presetLid.coerceIn(0f, 1f)
+                                rotationX = if (motion3DEnabled) (1f - progress) * -12f else 0f
+                                alpha = progress
+                                translationY = (1f - progress) * 16f
+                                transformOrigin = TransformOrigin(0.5f, 0f)
+                                if (motion3DEnabled) cameraDistance = 12f * density
+                            }
                     ) {
-                    CameraMode.entries.forEach { mode ->
-                        val selected = state.mode == mode
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .heightIn(min = 44.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { viewModel.setMode(mode) }
-                                .padding(horizontal = if (compactModes) 6.dp else 9.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = mode.label,
-                                color = if (selected) CameraColors.Amber else CameraColors.TextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                letterSpacing = 0.6.sp
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(width = if (selected) 16.dp else 0.dp, height = 2.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(CameraColors.Amber)
-                            )
-                        }
-                    }
+                        PresetCarouselBar(
+                            selectedPreset = state.selectedPreset,
+                            onSelect = viewModel::selectPreset
+                        )
                     }
                 }
-
-                Spacer(Modifier.height(6.dp))
+                AnimatedVisibility(visible = state.showProSliders && !isNormalMode) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val progress = proLid.coerceIn(0f, 1f)
+                                rotationX = if (motion3DEnabled) (1f - progress) * -12f else 0f
+                                alpha = progress
+                                translationY = (1f - progress) * 16f
+                                transformOrigin = TransformOrigin(0.5f, 0f)
+                                if (motion3DEnabled) cameraDistance = 12f * density
+                            }
+                    ) {
+                        ProControlsBar(
+                            manual = state.manual,
+                            isoRange = state.isoRange,
+                            shutterRangeNs = state.shutterRangeNs,
+                            supportsManualSensor = state.supportsManualSensor,
+                            onEvChange = viewModel::setEvIndex,
+                            onIsoChange = viewModel::setManualIso,
+                            onShutterChange = viewModel::setManualShutter,
+                            onWbChange = viewModel::setWbMode,
+                            onFocusChange = viewModel::setManualFocus,
+                            onKelvinChange = viewModel::setKelvin,
+                            onReset = viewModel::resetManualSettings
+                        )
+                    }
+                }
 
                 // Secondary utility bar: horizontal scroll on every mode, compact pills.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .glow(CameraColors.Amber, spread = 6.dp, alpha = 0.16f)
+                        .clip(RoundedCornerShape(50))
+                        .background(CameraColors.GlassPill)
+                        .border(0.6.dp, CameraColors.GlassBorder, RoundedCornerShape(50))
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -729,9 +753,9 @@ fun CameraScreen(
                         )
                         MiniToolButton(
                             iconRotation = uiIconRotation,
-                            icon = if (state.isVideoMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                            label = if (state.isVideoMuted) "Mudo" else "Áudio",
-                            active = !state.isVideoMuted,
+                            icon = if (state.settings.videoMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            label = if (state.settings.videoMuted) "Mudo" else "Áudio",
+                            active = !state.settings.videoMuted,
                             onClick = viewModel::toggleVideoMute
                         )
                         if (state.flash == FlashOption.ON) {
@@ -758,7 +782,7 @@ fun CameraScreen(
                             onClick = viewModel::openTipsLibrary
                         )
                     } else {
-                        if (state.mode != CameraMode.FIP) {
+                        if (state.mode != CameraMode.FIP && !isNormalMode) {
                             MiniToolButton(
                                 iconRotation = uiIconRotation,
                                 icon = Icons.Rounded.AutoAwesome,
@@ -784,11 +808,22 @@ fun CameraScreen(
                         MiniToolButton(
                             iconRotation = uiIconRotation,
                             icon = Icons.Rounded.Lightbulb,
-                            label = if (state.mode == CameraMode.FIP) "Dicas FIP" else "Dicas Pro",
+                            label = when {
+                                state.mode == CameraMode.FIP -> "Dicas FIP"
+                                isNormalMode -> "Dicas"
+                                else -> "Dicas Pro"
+                            },
                             active = false,
                             onClick = viewModel::openTipsLibrary
                         )
                     }
+                    MiniToolButton(
+                        iconRotation = uiIconRotation,
+                        icon = Icons.Rounded.PhotoLibrary,
+                        label = "Galeria",
+                        active = false,
+                        onClick = viewModel::openGallery
+                    )
                     MiniToolButton(
                             iconRotation = uiIconRotation,
                         icon = Icons.Rounded.VisibilityOff,
@@ -799,6 +834,83 @@ fun CameraScreen(
                 }
 
                 Spacer(Modifier.height(8.dp))
+
+                // Mode Switcher Row
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val compactModes = maxWidth < 390.dp
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                    CameraMode.entries.forEach { mode ->
+                        val selected = state.mode == mode
+                        val press = remember(mode) { MutableInteractionSource() }
+                        val modeColor by animateColorAsState(
+                            targetValue = if (selected) CameraColors.Amber else CameraColors.TextSecondary,
+                            label = "modeColor"
+                        )
+                        val underlineWidth by animateDpAsState(
+                            targetValue = if (selected) 18.dp else 0.dp,
+                            animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+                            label = "modeBar"
+                        )
+                        val modeScale by animateFloatAsState(
+                            targetValue = if (selected) 1.04f else 1f,
+                            animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow),
+                            label = "modeScale"
+                        )
+                        val modeRotationY by animateFloatAsState(
+                            targetValue = if (selected && motion3DEnabled) -6f else 0f,
+                            animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow),
+                            label = "modeRotationY"
+                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .press3d(press)
+                                .graphicsLayer {
+                                    scaleX = modeScale
+                                    scaleY = modeScale
+                                    rotationY = modeRotationY
+                                }
+                                .glow(CameraColors.Amber, spread = 5.dp, alpha = if (selected) 0.22f else 0f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .selectable(
+                                    selected = selected,
+                                    interactionSource = press,
+                                    indication = LocalIndication.current,
+                                    role = Role.Tab
+                                ) { viewModel.setMode(mode) }
+                                .padding(horizontal = if (compactModes) 6.dp else 9.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = mode.label,
+                                color = modeColor,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                letterSpacing = 0.6.sp
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(
+                                        width = underlineWidth.coerceAtLeast(0.dp),
+                                        height = 3.dp
+                                    )
+                                    .glow(CameraColors.Amber, spread = 5.dp, alpha = if (selected) 0.35f else 0f)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(CameraColors.Amber)
+                            )
+                        }
+                    }
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
 
                 // Main Shutter Row: Gallery/Studio | SHUTTER | Flip Lens
                 Row(
@@ -813,15 +925,22 @@ fun CameraScreen(
                 ) {
                     // Snapshot during video recording, otherwise last photo -> Studio.
                     val recordingSnapshot = isVideoMode && state.isRecording
+                    val thumbPress = remember { MutableInteractionSource() }
+                    val flipPress = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(54.dp)
+                            .pressScale(thumbPress)
                             .clip(RoundedCornerShape(14.dp))
                             .background(CameraColors.SurfaceElevated)
                             .border(1.dp, CameraColors.GlassBorder, RoundedCornerShape(14.dp))
-                            .clickable {
+                            .clickable(
+                                interactionSource = thumbPress,
+                                indication = LocalIndication.current
+                            ) {
                                 if (recordingSnapshot) viewModel.captureVideoSnapshot()
-                                else viewModel.openStudioForLastPhoto()
+                                else if (state.lastThumbUri != null) viewModel.openStudioForLastPhoto()
+                                else viewModel.openGallery()
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -881,17 +1000,27 @@ fun CameraScreen(
                         targetValue = if (isVideoMode && state.isRecording) 30.dp else 64.dp,
                         label = "recInnerSize"
                     )
+                    val shutterPress = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .size(78.dp)
                             .scale(shutterScale)
+                            .glow(
+                                if (isVideoMode) videoAccent else CameraColors.Amber,
+                                spread = 14.dp,
+                                alpha = 0.3f
+                            )
+                            .press3d(shutterPress)
                             .clip(CircleShape)
                             .border(
                                 3.5.dp,
                                 if (isVideoMode && state.isRecording) videoAccent else Color.White,
                                 CircleShape
                             )
-                            .clickable { viewModel.onShutterClicked() },
+                            .clickable(
+                                interactionSource = shutterPress,
+                                indication = LocalIndication.current
+                            ) { viewModel.onShutterClicked() },
                         contentAlignment = Alignment.Center
                     ) {
                         if (isVideoMode) {
@@ -922,10 +1051,14 @@ fun CameraScreen(
                         Box(
                             modifier = Modifier
                                 .size(54.dp)
+                                .pressScale(flipPress)
                                 .clip(CircleShape)
                                 .background(CameraColors.SurfaceElevated)
                                 .border(0.8.dp, CameraColors.GlassBorder, CircleShape)
-                                .clickable { viewModel.toggleVideoPause() },
+                                .clickable(
+                                    interactionSource = flipPress,
+                                    indication = LocalIndication.current
+                                ) { viewModel.toggleVideoPause() },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -939,10 +1072,14 @@ fun CameraScreen(
                         Box(
                             modifier = Modifier
                                 .size(54.dp)
+                                .pressScale(flipPress)
                                 .clip(CircleShape)
                                 .background(CameraColors.SurfaceElevated)
                                 .border(0.8.dp, CameraColors.GlassBorder, CircleShape)
-                                .clickable { viewModel.switchLens() },
+                                .clickable(
+                                    interactionSource = flipPress,
+                                    indication = LocalIndication.current
+                                ) { viewModel.switchLens() },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -1033,7 +1170,7 @@ fun CameraScreen(
                         modifier = Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(if (state.settings.smartPostProcess) CameraColors.Emerald else CameraColors.TextMuted)
+                            .background(if (state.settings.smartPostProcess && !isNormalMode) CameraColors.Emerald else CameraColors.TextMuted)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -1106,12 +1243,20 @@ fun CameraScreen(
                     .background(Color.Black.copy(alpha = 0.25f)),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = state.countdownRemaining.toString(),
-                    color = Color.White,
-                    fontSize = 84.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                AnimatedContent(
+                    targetState = state.countdownRemaining,
+                    transitionSpec = {
+                        (scaleIn(initialScale = 1.6f) + fadeIn()) togetherWith fadeOut()
+                    },
+                    label = "countdown"
+                ) { n ->
+                    Text(
+                        text = n.toString(),
+                        color = Color.White,
+                        fontSize = 84.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -1161,6 +1306,7 @@ fun CameraScreen(
                 )
             }
         }
+    }
     }
 }
 
@@ -1242,19 +1388,10 @@ private fun RecordingPill(
     thermalWarning: String?,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "recBlink")
-    val dotAlpha by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 700),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "recDotAlpha"
-    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
+            .glow(if (paused) CameraColors.Amber else accent, spread = 8.dp, alpha = 0.18f)
             .clip(RoundedCornerShape(50))
             .background(Color(0xE60B0D12))
             .border(0.8.dp, accent.copy(alpha = 0.85f), RoundedCornerShape(50))
@@ -1263,7 +1400,6 @@ private fun RecordingPill(
         Box(
             modifier = Modifier
                 .size(9.dp)
-                .alpha(if (paused) 1f else dotAlpha)
                 .clip(CircleShape)
                 .background(if (paused) CameraColors.Amber else accent)
         )
@@ -1387,12 +1523,22 @@ private fun ZoomPillsRow(
                 else -> abs(currentZoom - stop) < maxOf(0.16f, stop * 0.13f)
             }
             val label = if (stop % 1f == 0f) "${stop.toInt()}×" else String.format(Locale.US, "%.1f×", stop)
+            val press = remember(stop) { MutableInteractionSource() }
+            val background by animateColorAsState(
+                targetValue = if (selected) CameraColors.Amber else Color.Transparent,
+                label = "zoomColor"
+            )
             Box(
                 modifier = Modifier
                     .size(38.dp)
+                    .pressScale(press)
+                    .glow(CameraColors.Amber, spread = 6.dp, alpha = if (selected) 0.35f else 0f)
                     .clip(CircleShape)
-                    .background(if (selected) CameraColors.Amber else Color.Transparent)
-                    .clickable { onSelectZoom(stop) },
+                    .background(background)
+                    .clickable(
+                        interactionSource = press,
+                        indication = LocalIndication.current
+                    ) { onSelectZoom(stop) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -1417,30 +1563,48 @@ private fun MiniToolButton(
     iconRotation: Float = 0f,
     onClick: () -> Unit
 ) {
+    val press = remember { MutableInteractionSource() }
+    val background by animateColorAsState(
+        targetValue = if (active) CameraColors.AmberSoft else CameraColors.SurfaceDark,
+        label = "toolBackground"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) CameraColors.Amber else CameraColors.GlassBorder,
+        label = "toolBorder"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (active) CameraColors.Amber else CameraColors.TextSecondary,
+        label = "toolIcon"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (active) CameraColors.Amber else CameraColors.TextPrimary,
+        label = "toolText"
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .heightIn(min = 44.dp)
+            .pressScale(press)
+            .glow(CameraColors.Amber, spread = 5.dp, alpha = if (active) 0.25f else 0f)
             .clip(RoundedCornerShape(50))
-            .background(if (active) CameraColors.AmberSoft else CameraColors.SurfaceDark)
-            .border(
-                0.7.dp,
-                if (active) CameraColors.Amber else CameraColors.GlassBorder,
-                RoundedCornerShape(50)
-            )
-            .clickable { onClick() }
+            .background(background)
+            .border(0.7.dp, borderColor, RoundedCornerShape(50))
+            .clickable(
+                interactionSource = press,
+                indication = LocalIndication.current
+            ) { onClick() }
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (active) CameraColors.Amber else CameraColors.TextSecondary,
+            tint = contentColor,
             modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = iconRotation }
         )
         Spacer(Modifier.width(5.dp))
         Text(
             text = label,
-            color = if (active) CameraColors.Amber else CameraColors.TextPrimary,
+            color = textColor,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

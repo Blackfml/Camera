@@ -74,11 +74,17 @@ object StudioInspector {
 }
 
 object CubeLutProcessor {
-    fun apply(bitmap: Bitmap, lut: CubeLut, strength: Float = 1f): Bitmap {
-        val k = strength.coerceIn(0f, 1f)
+    fun blendChannel(original: Float, mapped: Float, lutIntensity: Float): Float {
+        val t = lutIntensity.coerceIn(0f, 1f)
+        return (original + (mapped - original) * t).coerceIn(0f, 1f)
+    }
+
+    fun apply(bitmap: Bitmap, lut: CubeLut, lutIntensity: Float = 1f): Bitmap {
+        val k = lutIntensity.coerceIn(0f, 1f)
         val out = bitmap.copy(Bitmap.Config.ARGB_8888, true)
         val w = out.width; val h = out.height
         val row = IntArray(w)
+        val lutOut = FloatArray(3)
         for (y in 0 until h) {
             out.getPixels(row, 0, w, 0, y, w, 1)
             for (x in 0 until w) {
@@ -86,10 +92,10 @@ object CubeLutProcessor {
                 val r = ((p shr 16) and 0xFF) / 255f
                 val g = ((p shr 8) and 0xFF) / 255f
                 val b = (p and 0xFF) / 255f
-                val o = CubeLutParser.apply(lut, r, g, b)
-                val rr = ((r + (o[0] - r) * k) * 255f + 0.5f).toInt().coerceIn(0, 255)
-                val gg = ((g + (o[1] - g) * k) * 255f + 0.5f).toInt().coerceIn(0, 255)
-                val bb = ((b + (o[2] - b) * k) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                CubeLutParser.applyInto(lut, r, g, b, lutOut)
+                val rr = (blendChannel(r, lutOut[0], k) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val gg = (blendChannel(g, lutOut[1], k) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val bb = (blendChannel(b, lutOut[2], k) * 255f + 0.5f).toInt().coerceIn(0, 255)
                 row[x] = (p and 0xFF000000.toInt()) or (rr shl 16) or (gg shl 8) or bb
             }
             out.setPixels(row, 0, w, 0, y, w, 1)

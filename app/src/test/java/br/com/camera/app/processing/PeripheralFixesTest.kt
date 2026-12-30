@@ -53,4 +53,23 @@ class PeripheralFixesTest {
         assertEquals("2s", StudioInspector.formatExposureTime(2.0))
         assertEquals("", StudioInspector.formatExposureTime(0.0))
     }
+
+    @Test fun thermalGuardOnlyAbortsAtSevere() {
+        assertTrue(ThermalGuard.allowsHighLoad(ThermalGuard.LEVEL_MODERATE))
+        assertTrue(ThermalGuard.allowsHighLoad(ThermalGuard.LEVEL_LIGHT))
+        assertTrue(!ThermalGuard.allowsHighLoad(ThermalGuard.LEVEL_SEVERE))
+        assertTrue(!ThermalGuard.requiresAbort(ThermalGuard.LEVEL_MODERATE))
+        assertTrue(ThermalGuard.requiresAbort(ThermalGuard.LEVEL_SEVERE))
+        assertTrue(ThermalGuard.message(ThermalGuard.LEVEL_MODERATE) != null)
+        assertTrue(ThermalGuard.message(ThermalGuard.LEVEL_SEVERE) != null)
+        assertEquals(null, ThermalGuard.message(ThermalGuard.LEVEL_LIGHT))
+    }
+
+    @Test fun thermalHysteresisRequiresTwoConsecutiveReadings() {
+        val hysteresis = ThermalGuardHysteresis()
+        assertEquals(ThermalGuard.LEVEL_NONE, hysteresis.offer(ThermalGuard.LEVEL_SEVERE))
+        assertEquals(ThermalGuard.LEVEL_SEVERE, hysteresis.offer(ThermalGuard.LEVEL_SEVERE))
+        assertEquals(ThermalGuard.LEVEL_SEVERE, hysteresis.offer(ThermalGuard.LEVEL_NONE))
+        assertEquals(ThermalGuard.LEVEL_NONE, hysteresis.offer(ThermalGuard.LEVEL_NONE))
+    }
 }

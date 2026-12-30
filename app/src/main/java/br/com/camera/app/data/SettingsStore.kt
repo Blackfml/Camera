@@ -14,20 +14,75 @@ import br.com.camera.app.model.CaptureAspectRatio
 import br.com.camera.app.model.EnhancementRecipe
 import br.com.camera.app.model.FipStyle
 import br.com.camera.app.model.GridOverlayType
+import br.com.camera.app.model.NamedRecipe
 import br.com.camera.app.model.VideoStabilizationMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import org.json.JSONArray
-import org.json.JSONObject
-import kotlin.math.roundToInt
+import kotlinx.coroutines.withContext
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "camera_settings")
+
+internal const val MAX_PRESET_LIBRARY = 100
 
 internal fun normalizeVideoFps(value: Int): Int = when {
     value == 24 || value == 30 || value == 60 -> value
     value > 60 -> 60
     else -> 30
+}
+
+internal data class FavoriteEntry(val name: String, val recipe: EnhancementRecipe)
+
+internal sealed interface FavoritesImportOutcome {
+    data class Imported(val count: Int) : FavoritesImportOutcome
+    object Empty : FavoritesImportOutcome
+    object InvalidJson : FavoritesImportOutcome
+}
+
+internal sealed interface FavoritesBackupParse {
+    data class Valid(val entries: List<FavoriteEntry>) : FavoritesBackupParse
+    object Invalid : FavoritesBackupParse
+}
+
+internal fun uniqueFavoriteName(baseName: String, existingNames: Collection<String>): String {
+    if (baseName !in existingNames) return baseName
+    var suffix = 2
+    while ("$baseName ($suffix)" in existingNames) suffix++
+    return "$baseName ($suffix)"
+}
+
+internal fun serializeFavorites(entries: List<FavoriteEntry>): String =
+    PresetJsonCodec.encodeRecipeBackup(entries.map { NamedRecipe(it.name, it.recipe) })
+
+internal fun deserializeFavorites(s: String): List<FavoriteEntry> =
+    runCatching { PresetJsonCodec.decodeRecipeBackup(s) }
+        .getOrDefault(emptyList())
+        .map { FavoriteEntry(it.name, it.recipe) }
+
+internal fun parseFavoritesBackup(raw: String): FavoritesBackupParse {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return FavoritesBackupParse.Invalid
+    if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) {
+        val entries = runCatching { PresetJsonCodec.decodeRecipeBackup(trimmed) }
+            .getOrDefault(emptyList())
+            .map { FavoriteEntry(it.name, it.recipe) }
+        return if (entries.isEmpty()) FavoritesBackupParse.Invalid else FavoritesBackupParse.Valid(entries)
+    }
+    return runCatching {
+        val arr = MiniJson.parse(trimmed) as? List<*> ?: return FavoritesBackupParse.Invalid
+        val parsed = ArrayList<FavoriteEntry>(arr.size)
+        for (item in arr) {
+            val obj = item as? Map<*, *> ?: return FavoritesBackupParse.Invalid
+            val name = (obj["name"] as? String)?.trim().orEmpty()
+            if (name.isEmpty()) return FavoritesBackupParse.Invalid
+            val recipeObj = obj["recipe"] as? Map<*, *> ?: return FavoritesBackupParse.Invalid
+            val recipeMap = LinkedHashMap<String, Any?>()
+            for ((k, v) in recipeObj) if (k is String) recipeMap[k] = v
+            parsed += FavoriteEntry(name, PresetJsonCodec.recipeFromMap(recipeMap))
+        }
+        FavoritesBackupParse.Valid(parsed)
+    }.getOrElse { FavoritesBackupParse.Invalid }
 }
 
 class SettingsStore(private val context: Context) {
@@ -59,7 +114,7 @@ class SettingsStore(private val context: Context) {
         val VIDEO_MUTED = booleanPreferencesKey("video_muted")
         val TORCH_STRENGTH = intPreferencesKey("torch_strength")
         val AGSL_PREVIEW = booleanPreferencesKey("agsl_preview")
-        val HDR_PLUS = booleanPreferencesKey("hdr_plus_enabled")
+        val HDR_PLUS = booleanPreferencesKey("hdr_plus_multiframe_enabled")
         val NIGHT_MULTIFRAME = booleanPreferencesKey("night_multiframe_enabled")
         val RAW_DNG = booleanPreferencesKey("raw_dng_enabled")
         val ONE_HAND = booleanPreferencesKey("one_hand_mode")
@@ -71,145 +126,52 @@ class SettingsStore(private val context: Context) {
         val FACE_TRACKING = booleanPreferencesKey("face_tracking_enabled")
         val FACE_AUTO_FOCUS = booleanPreferencesKey("face_auto_focus")
         val FAVORITE_RECIPES = stringPreferencesKey("favorite_recipes")
+        val PRESET_LIBRARY_MIGRATED = booleanPreferencesKey("preset_library_migrated")
     }
 
-    private data class FavoriteEntry(val name: String, val recipe: EnhancementRecipe)
+    private fun encodeFavorites(entries: List<NamedRecipe>): String =
+        PresetJsonCodec.encodeRecipeBackup(entries)
 
-    fun recipeToJson(r: EnhancementRecipe): JSONObject = JSONObject().apply {
-        put("exposureEv", r.exposureEv.toDouble())
-        put("contrast", r.contrast.toDouble())
-        put("highlights", r.highlights.toDouble())
-        put("shadows", r.shadows.toDouble())
-        put("saturation", r.saturation.toDouble())
-        put("vibrance", r.vibrance.toDouble())
-        put("temperature", r.temperature.toDouble())
-        put("tint", r.tint.toDouble())
-        put("sharpness", r.sharpness.toDouble())
-        put("vignette", r.vignette.toDouble())
-        put("grain", r.grain.toDouble())
-        put("dehaze", r.dehaze.toDouble())
-        put("clarity", r.clarity.toDouble())
-        put("hueTarget", r.hueTarget.toDouble())
-        put("hueSat", r.hueSat.toDouble())
-        put("hueLum", r.hueLum.toDouble())
-        put("noiseReduction", r.noiseReduction.toDouble())
-        put("portraitFx", r.portraitFx)
-        put("splitShadowHue", r.splitShadowHue.toDouble())
-        put("splitShadowSat", r.splitShadowSat.toDouble())
-        put("splitHighlightHue", r.splitHighlightHue.toDouble())
-        put("splitHighlightSat", r.splitHighlightSat.toDouble())
-        put("curveShadows", r.curveShadows.toDouble())
-        put("curveMids", r.curveMids.toDouble())
-        put("curveHighlights", r.curveHighlights.toDouble())
-    }
+    private fun decodeFavorites(raw: String): List<NamedRecipe> =
+        runCatching { PresetJsonCodec.decodeRecipeBackup(raw) }.getOrDefault(emptyList())
 
-    fun recipeFromJson(o: JSONObject): EnhancementRecipe = EnhancementRecipe(
-        exposureEv = o.optDouble("exposureEv", 0.0).toFloat(),
-        contrast = o.optDouble("contrast", 0.0).toFloat(),
-        highlights = o.optDouble("highlights", 0.0).toFloat(),
-        shadows = o.optDouble("shadows", 0.0).toFloat(),
-        saturation = o.optDouble("saturation", 0.0).toFloat(),
-        vibrance = o.optDouble("vibrance", 0.0).toFloat(),
-        temperature = o.optDouble("temperature", 0.0).toFloat(),
-        tint = o.optDouble("tint", 0.0).toFloat(),
-        sharpness = o.optDouble("sharpness", 0.0).toFloat(),
-        vignette = o.optDouble("vignette", 0.0).toFloat(),
-        grain = o.optDouble("grain", 0.0).toFloat(),
-        dehaze = o.optDouble("dehaze", 0.0).toFloat(),
-        clarity = o.optDouble("clarity", 0.0).toFloat(),
-        hueTarget = o.optDouble("hueTarget", 0.0).toFloat(),
-        hueSat = o.optDouble("hueSat", 0.0).toFloat(),
-        hueLum = o.optDouble("hueLum", 0.0).toFloat(),
-        noiseReduction = o.optDouble("noiseReduction", 0.0).toFloat(),
-        portraitFx = o.optInt("portraitFx", 0).coerceIn(0, 16),
-        splitShadowHue = o.optDouble("splitShadowHue", 0.55).toFloat(),
-        splitShadowSat = o.optDouble("splitShadowSat", 0.0).toFloat(),
-        splitHighlightHue = o.optDouble("splitHighlightHue", 0.09).toFloat(),
-        splitHighlightSat = o.optDouble("splitHighlightSat", 0.0).toFloat(),
-        curveShadows = o.optDouble("curveShadows", 0.0).toFloat(),
-        curveMids = o.optDouble("curveMids", 0.0).toFloat(),
-        curveHighlights = o.optDouble("curveHighlights", 0.0).toFloat()
-    )
-
-    private fun serializeRecipeLegacy(r: EnhancementRecipe): String = listOf(
-        r.exposureEv, r.contrast, r.highlights, r.shadows, r.saturation,
-        r.vibrance, r.temperature, r.tint, r.sharpness, r.vignette,
-        r.grain, r.dehaze, r.clarity, r.hueTarget, r.hueSat, r.hueLum,
-        r.noiseReduction, r.portraitFx.toFloat()
-    ).joinToString(",") { String.format("%.4f", it) }
-
-    private fun deserializeRecipeLegacy(s: String): EnhancementRecipe? {
-        val parts = s.split(",").mapNotNull { it.trim().toFloatOrNull() }
-        if (parts.size < 16) return null
-        return EnhancementRecipe(
-            exposureEv = parts[0], contrast = parts[1], highlights = parts[2],
-            shadows = parts[3], saturation = parts[4], vibrance = parts[5],
-            temperature = parts[6], tint = parts[7], sharpness = parts[8],
-            vignette = parts[9], grain = parts[10], dehaze = parts[11],
-            clarity = parts[12], hueTarget = parts[13], hueSat = parts[14],
-            hueLum = parts[15], noiseReduction = parts.getOrNull(16) ?: 0f,
-            portraitFx = parts.getOrNull(17)?.roundToInt() ?: 0
-        )
-    }
-
-    private fun serializeFavorites(entries: List<FavoriteEntry>): String {
-        val arr = JSONArray()
-        entries.forEach { e ->
-            arr.put(JSONObject().apply {
-                put("name", e.name)
-                put("recipe", recipeToJson(e.recipe))
-            })
-        }
-        return arr.toString()
-    }
-
-    private fun deserializeFavorites(s: String): List<FavoriteEntry> {
-        val trimmed = s.trim()
-        if (trimmed.isEmpty()) return emptyList()
-        if (trimmed.startsWith("[")) {
-            return runCatching {
-                val arr = JSONArray(trimmed)
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        val name = o.optString("name")
-                        val recipeObj = o.optJSONObject("recipe") ?: continue
-                        if (name.isNotBlank()) add(FavoriteEntry(name, recipeFromJson(recipeObj)))
-                    }
-                }
-            }.getOrDefault(emptyList())
-        }
-        // Legacy delimited format ("name::recipe||name::recipe") — parsed once then migrated.
-        return s.split("||").mapNotNull { raw ->
-            val idx = raw.indexOf("::")
-            if (idx <= 0) return@mapNotNull null
-            val name = raw.substring(0, idx)
-            val recipe = deserializeRecipeLegacy(raw.substring(idx + 2))
-            if (recipe == null) null else FavoriteEntry(name, recipe)
-        }
-    }
-
-    /** Exports the complete favorite recipe list as portable JSON. */
-    suspend fun exportFavoritesJson(): String {
+    suspend fun exportFavoritesJson(): String = withContext(Dispatchers.IO) {
         val prefs = context.settingsDataStore.data.first()
-        return serializeFavorites(deserializeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty()))
+        encodeFavorites(decodeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty()))
     }
 
-    /** Imports JSON favorites (or legacy format), merging with existing entries (max 6). */
-    suspend fun importFavoritesJson(json: String): Int {
-        val incoming = deserializeFavorites(json)
-        if (incoming.isEmpty()) return 0
+    suspend fun importFavoritesJson(json: String): Int = withContext(Dispatchers.IO) {
+        val incoming = when (val parsed = parseFavoritesBackup(json)) {
+            is FavoritesBackupParse.Valid -> parsed.entries
+            FavoritesBackupParse.Invalid -> return@withContext 0
+        }
+        if (incoming.isEmpty()) return@withContext 0
         var count = 0
         context.settingsDataStore.edit { prefs ->
-            val current = deserializeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty())
+            val current = decodeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty())
             var merged = current
             for (entry in incoming) {
-                merged = (listOf(entry) + merged.filter { it.name != entry.name }).take(6)
+                val named = NamedRecipe(entry.name, entry.recipe)
+                val replacing = merged.any { it.name == named.name }
+                if (!replacing && merged.size >= MAX_PRESET_LIBRARY) continue
+                merged = (listOf(named) + merged.filter { it.name != named.name })
+                    .take(MAX_PRESET_LIBRARY)
                 count++
             }
-            prefs[Keys.FAVORITE_RECIPES] = serializeFavorites(merged)
+            prefs[Keys.FAVORITE_RECIPES] = encodeFavorites(merged)
         }
-        return count
+        count
+    }
+
+    suspend fun legacyFavoritesForMigration(): List<Pair<String, EnhancementRecipe>>? {
+        val prefs = context.settingsDataStore.data.first()
+        if (prefs[Keys.PRESET_LIBRARY_MIGRATED] == true) return null
+        return decodeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty())
+            .map { it.name to it.recipe }
+    }
+
+    suspend fun markPresetLibraryMigrated() {
+        context.settingsDataStore.edit { it[Keys.PRESET_LIBRARY_MIGRATED] = true }
     }
 
     val settingsFlow: Flow<CameraSettings> = context.settingsDataStore.data.map { prefs ->
@@ -224,7 +186,7 @@ class SettingsStore(private val context: Context) {
             coachingEnabled = prefs[Keys.COACHING] ?: true,
             aspectRatio = prefs[Keys.ASPECT_RATIO]?.let { runCatching { CaptureAspectRatio.valueOf(it) }.getOrNull() }
                 ?: CaptureAspectRatio.RATIO_4_3,
-            jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 100,
+            jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 95,
             colorProfile = runCatching { br.com.camera.app.processing.ColorProfile.valueOf(prefs[Keys.COLOR_PROFILE] ?: "SRGB") }.getOrDefault(br.com.camera.app.processing.ColorProfile.SRGB),
             fipStyle = prefs[Keys.FIP_STYLE]?.let { runCatching { FipStyle.valueOf(it) }.getOrNull() }
                 ?: FipStyle.DEFAULT,
@@ -245,7 +207,7 @@ class SettingsStore(private val context: Context) {
             videoMuted = prefs[Keys.VIDEO_MUTED] ?: false,
             torchStrengthLevel = (prefs[Keys.TORCH_STRENGTH] ?: 2).coerceIn(1, 3),
             agslPreview = prefs[Keys.AGSL_PREVIEW] ?: true,
-            hdrPlusEnabled = prefs[Keys.HDR_PLUS] ?: true,
+            hdrPlusEnabled = prefs[Keys.HDR_PLUS] ?: false,
             nightMultiFrameEnabled = prefs[Keys.NIGHT_MULTIFRAME] ?: true,
             rawDngEnabled = prefs[Keys.RAW_DNG] ?: false,
             oneHandMode = prefs[Keys.ONE_HAND] ?: false,
@@ -301,35 +263,35 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    /** Persists a named favorite recipe as JSON, dropping the oldest if over the limit. */
-    suspend fun saveFavoriteRecipe(name: String, recipe: EnhancementRecipe) {
+    suspend fun saveFavoriteRecipe(name: String, recipe: EnhancementRecipe): String {
+        var savedName = name
         context.settingsDataStore.edit { prefs ->
-            val current = deserializeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty())
-            val updated = (listOf(FavoriteEntry(name, recipe)) + current.filter { it.name != name })
-                .take(6)
-            prefs[Keys.FAVORITE_RECIPES] = serializeFavorites(updated)
+            val current = decodeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty())
+            savedName = uniqueFavoriteName(name, current.map { it.name })
+            val updated = (listOf(NamedRecipe(savedName, recipe)) + current).take(MAX_PRESET_LIBRARY)
+            prefs[Keys.FAVORITE_RECIPES] = encodeFavorites(updated)
         }
+        return savedName
     }
 
-    /** Loads favorites and automatically migrates legacy delimited data to JSON. */
     suspend fun loadFavoriteRecipes(): List<Pair<String, EnhancementRecipe>> {
         val prefs = context.settingsDataStore.data.first()
         val raw = prefs[Keys.FAVORITE_RECIPES].orEmpty()
-        val entries = deserializeFavorites(raw)
-        if (raw.isNotBlank() && !raw.trimStart().startsWith("[")) {
+        val entries = decodeFavorites(raw)
+        val trimmed = raw.trimStart()
+        if (raw.isNotBlank() && !trimmed.startsWith("[") && !trimmed.startsWith("{")) {
             context.settingsDataStore.edit { editable ->
-                editable[Keys.FAVORITE_RECIPES] = serializeFavorites(entries)
+                editable[Keys.FAVORITE_RECIPES] = encodeFavorites(entries)
             }
         }
         return entries.map { it.name to it.recipe }
     }
 
-    /** Removes a saved favorite recipe by name. */
     suspend fun deleteFavoriteRecipe(name: String) {
         context.settingsDataStore.edit { prefs ->
-            val current = deserializeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty())
+            val current = decodeFavorites(prefs[Keys.FAVORITE_RECIPES].orEmpty())
                 .filter { it.name != name }
-            prefs[Keys.FAVORITE_RECIPES] = serializeFavorites(current)
+            prefs[Keys.FAVORITE_RECIPES] = encodeFavorites(current)
         }
     }
 }

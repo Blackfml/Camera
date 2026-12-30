@@ -8,12 +8,13 @@ internal object VideoFpsMath {
         val out = mutableListOf<Int>()
         if (ranges.any { it.first <= 24 && it.last >= 24 }) out.add(24)
         if (ranges.any { it.first <= 30 && it.last >= 30 }) out.add(30)
-        if (ranges.any { it.first <= 60 && it.last >= 60 }) out.add(60)
+        if (ranges.any { it.first == 60 && it.last == 60 }) out.add(60)
         if (out.isEmpty()) out.add(30)
         return out.sorted()
     }
 
     fun selectRange(ranges: List<IntRange>, fps: Int): IntRange? {
+        if (fps >= 60) return ranges.firstOrNull { it.first == 60 && it.last == 60 }
         val containing = ranges.filter { it.first <= fps && it.last >= fps }
         if (containing.isNotEmpty()) {
             return containing.minWithOrNull(

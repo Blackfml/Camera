@@ -58,6 +58,70 @@ class PhotoPipelineMathTest {
     }
 
     @Test
+    fun manualBracketExposureScalesShutterThenIsoWithinRanges() {
+        val base = ManualExposurePair(iso = 200, shutterNs = 40_000_000L)
+        val bright = ManualBracketExposure.scale(
+            base = base,
+            deltaEv = 2f,
+            isoRange = 100..1600,
+            exposureRangeNs = 1_000_000L..80_000_000L
+        )
+        assertEquals(400, bright.iso)
+        assertEquals(80_000_000L, bright.shutterNs)
+
+        val unchanged = ManualBracketExposure.scale(
+            base = base,
+            deltaEv = 0f,
+            isoRange = 100..1600,
+            exposureRangeNs = 1_000_000L..80_000_000L
+        )
+        assertEquals(base, unchanged)
+    }
+
+    @Test
+    fun manualBracketExposureLowersIsoBeforeShutterOnDarkBrackets() {
+        val base = ManualExposurePair(iso = 800, shutterNs = 20_000_000L)
+        val oneStopDown = ManualBracketExposure.scale(
+            base = base,
+            deltaEv = -1f,
+            isoRange = 100..3200,
+            exposureRangeNs = 1_000_000L..100_000_000L
+        )
+        assertEquals(400, oneStopDown.iso)
+        assertEquals(20_000_000L, oneStopDown.shutterNs)
+
+        val threeStopsDown = ManualBracketExposure.scale(
+            base = ManualExposurePair(iso = 400, shutterNs = 20_000_000L),
+            deltaEv = -3f,
+            isoRange = 100..3200,
+            exposureRangeNs = 1_000_000L..100_000_000L
+        )
+        assertEquals(100, threeStopsDown.iso)
+        assertEquals(10_000_000L, threeStopsDown.shutterNs)
+    }
+
+    @Test
+    fun manualBracketExposureClampsAtSensorRangeLimits() {
+        val dark = ManualBracketExposure.scale(
+            base = ManualExposurePair(iso = 100, shutterNs = 20_000_000L),
+            deltaEv = -2f,
+            isoRange = 100..3200,
+            exposureRangeNs = 10_000_000L..100_000_000L
+        )
+        assertEquals(100, dark.iso)
+        assertEquals(10_000_000L, dark.shutterNs)
+
+        val bright = ManualBracketExposure.scale(
+            base = ManualExposurePair(iso = 3200, shutterNs = 80_000_000L),
+            deltaEv = 2f,
+            isoRange = 100..3200,
+            exposureRangeNs = 1_000_000L..100_000_000L
+        )
+        assertEquals(3200, bright.iso)
+        assertEquals(100_000_000L, bright.shutterNs)
+    }
+
+    @Test
     fun kelvinGainsCorrectionIsOppositeWarmAndCool() {
         val warm = KelvinWhiteBalance.gains(2500)
         val cool = KelvinWhiteBalance.gains(8000)
@@ -71,10 +135,12 @@ class PhotoPipelineMathTest {
         val gate = VideoStatusUiGate()
         assertNotNull(gate.offer(1000L, 0L, false, 0f))
         assertEquals(null, gate.offer(1050L, 150_000_000L, false, 0f))
+        assertEquals(null, gate.offer(1150L, 150_000_000L, false, 0f))
         assertEquals(1000L, gate.offer(1200L, 1_100_000_000L, false, 0f)?.elapsedMs)
         assertNotNull(gate.offer(1400L, 1_100_000_000L, true, -20f))
         assertEquals(null, gate.offer(1600L, 1_100_000_000L, true, -21f))
-        assertNotNull(gate.offer(1800L, 1_100_000_000L, true, -25f))
+        assertEquals(null, gate.offer(1800L, 1_100_000_000L, true, -25f))
+        assertEquals(-25f, gate.offer(1900L, 1_100_000_000L, true, -25f)?.audioDb)
     }
 
     @Test

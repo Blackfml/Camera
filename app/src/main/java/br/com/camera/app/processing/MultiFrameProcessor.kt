@@ -49,93 +49,104 @@ object MultiFrameProcessor {
             }
         }
 
-        val pix = Array(n) { IntArray(w) }
-        val outRow = IntArray(w)
-        val refScratch = IntArray(w)
-        val linLut = FrameFusionMath.SRGB8_TO_LINEAR_LUT
-        var refPrev = FloatArray(w)
-        var refCurr = FloatArray(w)
-        var refNext = FloatArray(w)
+        val outLock = Any()
+        ParallelRows.forEachBand(h) { _, yStart, yEnd ->
+            val pix = Array(n) { IntArray(w) }
+            val outRow = IntArray(w)
+            val refScratch = IntArray(w)
+            val linLut = FrameFusionMath.SRGB8_TO_LINEAR_LUT
+            var refPrev = FloatArray(w)
+            var refCurr = FloatArray(w)
+            var refNext = FloatArray(w)
 
-        fun fillRefRow(row: Int, target: FloatArray) {
-            frames[0].getPixels(refScratch, 0, w, 0, row.coerceIn(0, h - 1), w, 1)
-            for (x in 0 until w) {
-                val p = refScratch[x]
-                val r = linLut[(p shr 16) and 0xFF]
-                val g = linLut[(p shr 8) and 0xFF]
-                val b = linLut[p and 0xFF]
-                target[x] = 0.2126f * r + 0.7152f * g + 0.0722f * b
+            fun fillRefRow(row: Int, target: FloatArray) {
+                synchronized(frames[0]) {
+                    frames[0].getPixels(refScratch, 0, w, 0, row.coerceIn(0, h - 1), w, 1)
+                }
+                for (x in 0 until w) {
+                    val p = refScratch[x]
+                    val r = linLut[(p shr 16) and 0xFF]
+                    val g = linLut[(p shr 8) and 0xFF]
+                    val b = linLut[p and 0xFF]
+                    target[x] = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                }
             }
-        }
-        fillRefRow(0, refPrev)
-        fillRefRow(0, refCurr)
-        fillRefRow(min(1, h - 1), refNext)
+            fillRefRow(max(0, yStart - 1), refPrev)
+            fillRefRow(yStart, refCurr)
+            fillRefRow(min(yStart + 1, h - 1), refNext)
 
-        for (y in 0 until h) {
-            for (i in 0 until n) {
-                val sy = (y + shifts[i].second).coerceIn(0, h - 1)
-                frames[i].getPixels(pix[i], 0, w, 0, sy, w, 1)
-            }
-            for (x in 0 until w) {
-                val refSrc = pix[0][x]
-                val refR = ((refSrc shr 16) and 0xFF) * INV_255
-                val refG = ((refSrc shr 8) and 0xFF) * INV_255
-                val refB = (refSrc and 0xFF) * INV_255
-                var rr = 0f
-                var gg = 0f
-                var bb = 0f
-                var sw = 0f
+            for (y in yStart until yEnd) {
                 for (i in 0 until n) {
-                    val sx = if (i == 0) x else (x + shifts[i].first).coerceIn(0, w - 1)
-                    val p = pix[i][sx]
-                    val r8 = (p shr 16) and 0xFF
-                    val g8 = (p shr 8) and 0xFF
-                    val b8 = p and 0xFF
-                    val rL = linLut[r8]
-                    val gL = linLut[g8]
-                    val bL = linLut[b8]
-                    val wt = when (mode) {
-                        Mode.NIGHT -> {
-                            if (i == 0) 1f else FrameFusionMath.nightMotionWeight(
-                                r8 * INV_255, g8 * INV_255, b8 * INV_255,
-                                refR, refG, refB
+                    val sy = (y + shifts[i].second).coerceIn(0, h - 1)
+                    synchronized(frames[i]) {
+                        frames[i].getPixels(pix[i], 0, w, 0, sy, w, 1)
+                    }
+                }
+                for (x in 0 until w) {
+                    val refSrc = pix[0][x]
+                    val refR = ((refSrc shr 16) and 0xFF) * INV_255
+                    val refG = ((refSrc shr 8) and 0xFF) * INV_255
+                    val refB = (refSrc and 0xFF) * INV_255
+                    var rr = 0f
+                    var gg = 0f
+                    var bb = 0f
+                    var sw = 0f
+                    for (i in 0 until n) {
+                        val sx = if (i == 0) x else (x + shifts[i].first).coerceIn(0, w - 1)
+                        val p = pix[i][sx]
+                        val r8 = (p shr 16) and 0xFF
+                        val g8 = (p shr 8) and 0xFF
+                        val b8 = p and 0xFF
+                        val rL = linLut[r8]
+                        val gL = linLut[g8]
+                        val bL = linLut[b8]
+                        val wt = when (mode) {
+                            Mode.NIGHT -> {
+                                if (i == 0) 1f else FrameFusionMath.nightMotionWeight(
+                                    r8 * INV_255, g8 * INV_255, b8 * INV_255,
+                                    refR, refG, refB
+                                )
+                            }
+                            Mode.HDR_PLUS -> FrameFusionMath.hdrWeightFromLinearLum(
+                                0.2126f * rL + 0.7152f * gL + 0.0722f * bL
                             )
                         }
-                        Mode.HDR_PLUS -> FrameFusionMath.hdrWeightFromLinearLum(
-                            0.2126f * rL + 0.7152f * gL + 0.0722f * bL
-                        )
+                        rr += rL * wt
+                        gg += gL * wt
+                        bb += bL * wt
+                        sw += wt
                     }
-                    rr += rL * wt
-                    gg += gL * wt
-                    bb += bL * wt
-                    sw += wt
-                }
-                var fr = if (sw > 1e-6f) rr / sw else 0f
-                var fg = if (sw > 1e-6f) gg / sw else 0f
-                var fb = if (sw > 1e-6f) bb / sw else 0f
+                    var fr = if (sw > 1e-6f) rr / sw else 0f
+                    var fg = if (sw > 1e-6f) gg / sw else 0f
+                    var fb = if (sw > 1e-6f) bb / sw else 0f
 
-                if (mode == Mode.HDR_PLUS) {
-                    val xl = max(0, x - 1)
-                    val xr = min(w - 1, x + 1)
-                    val localAvg =
-                        (refCurr[xl] + refCurr[xr] + refPrev[x] + refNext[x]) * 0.25f
-                    val detail = refCurr[x] - localAvg
-                    fr = FrameFusionMath.preserveMicroContrast(fr, detail)
-                    fg = FrameFusionMath.preserveMicroContrast(fg, detail)
-                    fb = FrameFusionMath.preserveMicroContrast(fb, detail)
-                }
+                    if (mode == Mode.HDR_PLUS) {
+                        val xl = max(0, x - 1)
+                        val xr = min(w - 1, x + 1)
+                        val localAvg =
+                            (refCurr[xl] + refCurr[xr] + refPrev[x] + refNext[x]) * 0.25f
+                        val detail = refCurr[x] - localAvg
+                        fr = FrameFusionMath.preserveMicroContrast(fr, detail)
+                        fg = FrameFusionMath.preserveMicroContrast(fg, detail)
+                        fb = FrameFusionMath.preserveMicroContrast(fb, detail)
+                    }
 
-                val ri = FrameFusionMath.softHighlightSrgb8(fr)
-                val gi = FrameFusionMath.softHighlightSrgb8(fg)
-                val bi = FrameFusionMath.softHighlightSrgb8(fb)
-                outRow[x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+                    val ri = FrameFusionMath.softHighlightSrgb8(fr)
+                    val gi = FrameFusionMath.softHighlightSrgb8(fg)
+                    val bi = FrameFusionMath.softHighlightSrgb8(fb)
+                    outRow[x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+                }
+                synchronized(outLock) {
+                    out.setPixels(outRow, 0, w, 0, y, w, 1)
+                }
+                if (y + 1 < yEnd) {
+                    val recycled = refPrev
+                    refPrev = refCurr
+                    refCurr = refNext
+                    refNext = recycled
+                    fillRefRow(min(y + 2, h - 1), refNext)
+                }
             }
-            out.setPixels(outRow, 0, w, 0, y, w, 1)
-            val recycled = refPrev
-            refPrev = refCurr
-            refCurr = refNext
-            refNext = recycled
-            fillRefRow(min(y + 2, h - 1), refNext)
         }
         return out
     }
@@ -165,7 +176,9 @@ object MultiFrameProcessor {
             referenceGrid = MultiFrameProcessor.lumaGrid(accumulator, gw, gh)
         }
 
+        @Synchronized
         fun add(frame: Bitmap): Boolean {
+            if (accumulator.isRecycled || frame.isRecycled) return false
             if (frame.width != w || frame.height != h) return false
             val (dx, dy) = FrameAligner.estimateShift(
                 referenceGrid,
@@ -180,6 +193,7 @@ object MultiFrameProcessor {
             val frameRow = IntArray(w)
             val outRow = IntArray(w)
             for (y in 0 until h) {
+                if (accumulator.isRecycled || frame.isRecycled) return false
                 accumulator.getPixels(accRow, 0, w, 0, y, w, 1)
                 val sy = (y + shiftY).coerceIn(0, h - 1)
                 frame.getPixels(frameRow, 0, w, 0, sy, w, 1)
@@ -214,15 +228,44 @@ object MultiFrameProcessor {
         val w = bitmap.width
         val h = bitmap.height
         val out = FloatArray(gw * gh)
+        val row = IntArray(w)
+        var loadedY = -1
         for (y in 0 until gh) {
             val py = min(h - 1, y * h / gh)
+            if (py != loadedY) {
+                synchronized(bitmap) {
+                    bitmap.getPixels(row, 0, w, 0, py, w, 1)
+                }
+                loadedY = py
+            }
+            val base = y * gw
             for (x in 0 until gw) {
                 val px = min(w - 1, x * w / gw)
-                val c = bitmap.getPixel(px, py)
+                val c = row[px]
                 val r = (c shr 16) and 0xFF
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
-                out[y * gw + x] = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                out[base + x] = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+            }
+        }
+        return out
+    }
+
+    internal fun downsampleGrid(
+        source: FloatArray,
+        sourceW: Int,
+        sourceH: Int,
+        targetW: Int,
+        targetH: Int
+    ): FloatArray {
+        val out = FloatArray(targetW * targetH)
+        for (y in 0 until targetH) {
+            val sy = min(sourceH - 1, y * sourceH / targetH)
+            val srcRow = sy * sourceW
+            val dstRow = y * targetW
+            for (x in 0 until targetW) {
+                val sx = min(sourceW - 1, x * sourceW / targetW)
+                out[dstRow + x] = source[srcRow + sx]
             }
         }
         return out

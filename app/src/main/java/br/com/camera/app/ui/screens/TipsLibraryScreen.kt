@@ -3,10 +3,13 @@ package br.com.camera.app.ui.screens
 import android.content.Context
 import br.com.camera.app.ui.*
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +68,8 @@ import br.com.camera.app.data.ProTipsLibrary
 import br.com.camera.app.model.ProTipItem
 import br.com.camera.app.model.TipCategory
 import br.com.camera.app.ui.CameraViewModel
+import br.com.camera.app.ui.components.glow
+import br.com.camera.app.ui.components.pressScale
 import br.com.camera.app.ui.theme.CameraColors
 
 @Composable
@@ -175,13 +180,15 @@ fun TipsLibraryScreen(
                 fontSize = 12.sp,
                 modifier = Modifier.weight(1f)
             )
+            val clearPress = remember { MutableInteractionSource() }
             TextButton(
                 onClick = {
                     practicedIds = emptySet()
                     prefs.edit().remove("practiced_tip_ids").apply()
                 },
+                interactionSource = clearPress,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                modifier = Modifier.heightIn(min = 44.dp)
+                modifier = Modifier.heightIn(min = 44.dp).pressScale(clearPress)
             ) {
                 Text("Limpar", color = CameraColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
@@ -197,22 +204,40 @@ fun TipsLibraryScreen(
         ) {
             TipCategory.entries.forEach { cat ->
                 val selected = selectedCategory == cat
+                val press = remember(cat) { MutableInteractionSource() }
+                val background by animateColorAsState(
+                    targetValue = if (selected) CameraColors.Amber else CameraColors.SurfaceElevated,
+                    label = "categoryBackground"
+                )
+                val borderColor by animateColorAsState(
+                    targetValue = if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+                    label = "categoryBorder"
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                    label = "categoryText"
+                )
                 Box(
                     modifier = Modifier
                         .heightIn(min = 40.dp)
+                        .pressScale(press)
+                        .glow(CameraColors.Amber, spread = 5.dp, alpha = if (selected) 0.3f else 0f)
                         .clip(RoundedCornerShape(50))
-                        .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
+                        .background(background)
                         .border(
                             0.7.dp,
-                            if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+                            borderColor,
                             RoundedCornerShape(50)
                         )
-                        .clickable { selectedCategory = cat }
+                        .clickable(
+                            interactionSource = press,
+                            indication = LocalIndication.current
+                        ) { selectedCategory = cat }
                         .padding(horizontal = 13.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = cat.label,
-                        color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                        color = textColor,
                         fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )

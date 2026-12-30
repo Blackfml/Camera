@@ -22,6 +22,14 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+internal fun sceneWithPortrait(scene: SceneType, faceCount: Int): SceneType {
+    if (faceCount <= 0) return scene
+    return when (scene) {
+        SceneType.LOW_LIGHT, SceneType.BACKLIGHT, SceneType.SUNSET -> scene
+        else -> SceneType.PORTRAIT
+    }
+}
+
 /**
  * Fast, memory-safe pixel enhancement engine tuned for MediaTek Helio G99-Ultra.
  * Uses precomputed LUTs + row-buffered sharpening so 12.5MP photos process smoothly
@@ -514,39 +522,52 @@ object ImageEnhancer {
         val doHsl = abs(recipe.hueSat) > 0.01f || abs(recipe.hueLum) > 0.01f
         val hueCenter = recipe.hueTarget * 0.5f + 0.5f // normalize to 0..1 (0=red, 1/6..= yellow..)
         val doSplit = abs(recipe.splitShadowSat) > 0.005f || abs(recipe.splitHighlightSat) > 0.005f
+        val shadowSplitVec = if (doSplit && abs(recipe.splitShadowSat) > 0.005f) {
+            ToneMath.splitToneVector(recipe.splitShadowHue)
+        } else null
+        val highlightSplitVec = if (doSplit && abs(recipe.splitHighlightSat) > 0.005f) {
+            ToneMath.splitToneVector(recipe.splitHighlightHue)
+        } else null
 
         val halfW = width * 0.5f
         val halfH = height * 0.5f
         val invMaxDist2 = 1f / (halfW * halfW + halfH * halfH).coerceAtLeast(1f)
 
-        val rowPixels = IntArray(width)
-        var rngState = 133791L
+        ParallelRows.forEachBand(height) { _, yStart, yEnd ->
+            val rowPixels = IntArray(width)
+            val yRows = Array(3) { FloatArray(width) }
+            val cbRows = Array(3) { FloatArray(width) }
+            val crRows = Array(3) { FloatArray(width) }
+            val rowScratch = IntArray(width)
+            var prevIdx = 0
+            var currIdx = 1
+            var nextIdx = 2
+            if (doNoise) {
+                fillYCbCrRow(
+                    source, max(0, yStart - 1), width, rowScratch,
+                    yRows[prevIdx], cbRows[prevIdx], crRows[prevIdx]
+                )
+                fillYCbCrRow(
+                    source, yStart, width, rowScratch,
+                    yRows[currIdx], cbRows[currIdx], crRows[currIdx]
+                )
+                fillYCbCrRow(
+                    source, min(yStart + 1, height - 1), width, rowScratch,
+                    yRows[nextIdx], cbRows[nextIdx], crRows[nextIdx]
+                )
+            }
 
-        val yRows = Array(3) { FloatArray(width) }
-        val cbRows = Array(3) { FloatArray(width) }
-        val crRows = Array(3) { FloatArray(width) }
-        val rowScratch = IntArray(width)
-        var prevIdx = 0
-        var currIdx = 1
-        var nextIdx = 2
-        if (doNoise) {
-            fillYCbCrRow(source, 0, width, rowScratch, yRows[prevIdx], cbRows[prevIdx], crRows[prevIdx])
-            fillYCbCrRow(source, 0, width, rowScratch, yRows[currIdx], cbRows[currIdx], crRows[currIdx])
-            fillYCbCrRow(
-                source, min(1, height - 1), width, rowScratch,
-                yRows[nextIdx], cbRows[nextIdx], crRows[nextIdx]
-            )
-        }
+            for (y in yStart until yEnd) {
+                synchronized(source) {
+                    source.getPixels(rowPixels, 0, width, 0, y, width, 1)
+                }
+                val dy = y - halfH
+                val dy2 = dy * dy
+                val yCurRow = yRows[currIdx]
+                val cbCurRow = cbRows[currIdx]
+                val crCurRow = crRows[currIdx]
 
-        for (y in 0 until height) {
-            source.getPixels(rowPixels, 0, width, 0, y, width, 1)
-            val dy = y - halfH
-            val dy2 = dy * dy
-            val yCurRow = yRows[currIdx]
-            val cbCurRow = cbRows[currIdx]
-            val crCurRow = crRows[currIdx]
-
-            for (x in 0 until width) {
+                for (x in 0 until width) {
                 val p = rowPixels[x]
                 var r = (p shr 16) and 0xFF
                 var g = (p shr 8) and 0xFF
@@ -701,32 +722,30 @@ object ImageEnhancer {
 
                 // 5. Subtle organic film grain (fast xorshift)
                 if (doGrain) {
-                    rngState = rngState xor (rngState shl 13)
-                    rngState = rngState xor (rngState shr 7)
-                    rngState = rngState xor (rngState shl 17)
-                    val n = (((rngState and 0xFFL).toFloat() / 255f) - 0.5f) * grainAmp
+                    var hash = (x * 374761393) xor (y * 668265263)
+                    hash = (hash xor (hash ushr 13)) * 1274126177
+                    hash = hash xor (hash ushr 16)
+                    val n = ((hash and 0xFF).toFloat() / 255f - 0.5f) * grainAmp
                     rf += n
                     gf += n
                     bf += n
                 }
 
                 if (doSplit) {
-                    val lumN = (0.299f * rf + 0.587f * gf + 0.114f * bf) / 255f
-                    val shadowMask = (1f - lumN).coerceIn(0f, 1f).let { it * it }
-                    val highMask = lumN.coerceIn(0f, 1f).let { it * it }
-                    if (abs(recipe.splitShadowSat) > 0.005f) {
+                    val lumN = ((0.299f * rf + 0.587f * gf + 0.114f * bf) / 255f).coerceIn(0f, 1f)
+                    val shadowMask = (1f - lumN) * (1f - lumN)
+                    val highMask = lumN * lumN
+                    if (shadowSplitVec != null) {
                         val s = recipe.splitShadowSat * shadowMask * 70f
-                        val h = recipe.splitShadowHue
-                        rf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.0f))) * s
-                        gf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.333f))) * s
-                        bf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.667f))) * s
+                        rf += shadowSplitVec[0] * s
+                        gf += shadowSplitVec[1] * s
+                        bf += shadowSplitVec[2] * s
                     }
-                    if (abs(recipe.splitHighlightSat) > 0.005f) {
+                    if (highlightSplitVec != null) {
                         val s = recipe.splitHighlightSat * highMask * 70f
-                        val h = recipe.splitHighlightHue
-                        rf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.0f))) * s
-                        gf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.333f))) * s
-                        bf += (0.5f + 0.5f * kotlin.math.cos(6.2831853f * (h - 0.667f))) * s
+                        rf += highlightSplitVec[0] * s
+                        gf += highlightSplitVec[1] * s
+                        bf += highlightSplitVec[2] * s
                     }
                 }
                 val ri = rf.roundToInt().coerceIn(0, 255)
@@ -735,18 +754,21 @@ object ImageEnhancer {
                 rowPixels[x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
             }
 
-            output.setPixels(rowPixels, 0, width, 0, y, width, 1)
+                synchronized(output) {
+                    output.setPixels(rowPixels, 0, width, 0, y, width, 1)
+                }
 
-            if (doNoise && y + 1 < height) {
-                val recycled = prevIdx
-                prevIdx = currIdx
-                currIdx = nextIdx
-                nextIdx = recycled
-                val fillY = min(y + 2, height - 1)
-                fillYCbCrRow(
-                    source, fillY, width, rowScratch,
-                    yRows[nextIdx], cbRows[nextIdx], crRows[nextIdx]
-                )
+                if (doNoise && y + 1 < yEnd) {
+                    val recycled = prevIdx
+                    prevIdx = currIdx
+                    currIdx = nextIdx
+                    nextIdx = recycled
+                    val fillY = min(y + 2, height - 1)
+                    fillYCbCrRow(
+                        source, fillY, width, rowScratch,
+                        yRows[nextIdx], cbRows[nextIdx], crRows[nextIdx]
+                    )
+                }
             }
         }
 
@@ -810,7 +832,9 @@ object ImageEnhancer {
         cbOut: FloatArray,
         crOut: FloatArray
     ) {
-        source.getPixels(scratch, 0, width, 0, y, width, 1)
+        synchronized(source) {
+            source.getPixels(scratch, 0, width, 0, y, width, 1)
+        }
         for (x in 0 until width) {
             val p = scratch[x]
             val r = (p shr 16) and 0xFF
@@ -1137,14 +1161,22 @@ object ImageEnhancer {
         var edgeSum = 0.0
         var edgeN = 0
 
+        val rowPixels = IntArray(w)
+        var loadedY = -1
         var y = 0
         while (y < h) {
+            if (loadedY != y) {
+                synchronized(bitmap) {
+                    bitmap.getPixels(rowPixels, 0, w, 0, y, w, 1)
+                }
+                loadedY = y
+            }
             var x = 0
             while (x < w) {
-                val c = bitmap.getPixel(x, y)
-                val r = Color.red(c)
-                val g = Color.green(c)
-                val b = Color.blue(c)
+                val c = rowPixels[x]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
                 val luma = 0.299f * r + 0.587f * g + 0.114f * b
 
                 sumY += luma
@@ -1190,8 +1222,10 @@ object ImageEnhancer {
                 }
 
                 if (x + stepX < w) {
-                    val c2 = bitmap.getPixel(x + stepX, y)
-                    val l2 = 0.299f * Color.red(c2) + 0.587f * Color.green(c2) + 0.114f * Color.blue(c2)
+                    val c2 = rowPixels[x + stepX]
+                    val l2 = 0.299f * ((c2 shr 16) and 0xFF) +
+                        0.587f * ((c2 shr 8) and 0xFF) +
+                        0.114f * (c2 and 0xFF)
                     edgeSum += abs(l2 - luma)
                     edgeN++
                 }
@@ -1258,7 +1292,7 @@ object ImageEnhancer {
             upperBlueScore = upperBlueScore,
             sharpnessMetric = sharp,
             histogram = hist,
-            scene = if (faceCount > 0) SceneType.PORTRAIT else scene,
+            scene = sceneWithPortrait(scene, faceCount),
             faceCount = faceCount
         )
     }

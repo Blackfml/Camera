@@ -21,47 +21,78 @@ class VoiceCommandListener(
     private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var active = false
+    private var generation = 0
+    private var restartRunnable: Runnable? = null
     private var lastCommand: String? = null
     private var lastCommandAt = 0L
     private val commandCooldownMs = 1200L
+
+    private fun isCurrent(gen: Int): Boolean = active && gen == generation
 
     fun start() {
         if (active) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) return
         active = true
+        val gen = ++generation
         lastCommand = null
         lastCommandAt = 0L
         main.post {
-            val r = SpeechRecognizer.createSpeechRecognizer(context)
-            recognizer = r
-            r.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onError(error: Int) {
-                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
-                        error == SpeechRecognizer.ERROR_AUDIO ||
-                        error == SpeechRecognizer.ERROR_CLIENT
-                    ) {
-                        active = false
-                        main.removeCallbacks(restartRunnable)
-                        return
-                    }
-                    scheduleRestart()
-                }
-                override fun onResults(results: Bundle?) { handle(results); scheduleRestart() }
-                override fun onPartialResults(partialResults: Bundle?) { handle(partialResults, partial = true) }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-            startListening()
+            if (!isCurrent(gen)) return@post
+            ensureRecognizer(gen)
+            if (!isCurrent(gen)) return@post
+            startListening(gen)
         }
     }
 
-    private fun startListening() {
-        if (!active) return
+    private fun ensureRecognizer(gen: Int) {
+        if (recognizer != null) return
+        val r = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (r == null) {
+            active = false
+            generation++
+            main.removeCallbacksAndMessages(null)
+            restartRunnable = null
+            return
+        }
+        recognizer = r
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                if (!isCurrent(gen)) return
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
+                    error == SpeechRecognizer.ERROR_AUDIO ||
+                    error == SpeechRecognizer.ERROR_CLIENT
+                ) {
+                    active = false
+                    generation++
+                    main.removeCallbacksAndMessages(null)
+                    restartRunnable = null
+                    releaseRecognizer()
+                    return
+                }
+                scheduleRestart(gen)
+            }
+            override fun onResults(results: Bundle?) {
+                if (!isCurrent(gen)) return
+                handle(results, gen = gen)
+                scheduleRestart(gen)
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (!isCurrent(gen)) return
+                handle(partialResults, partial = true, gen = gen)
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+    }
+
+    private fun startListening(gen: Int) {
+        if (!isCurrent(gen)) return
+        val r = recognizer ?: return
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
@@ -69,10 +100,10 @@ class VoiceCommandListener(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
-        runCatching { recognizer?.startListening(intent) }
+        runCatching { r.startListening(intent) }.onFailure { scheduleRestart(gen) }
     }
 
-    private fun handle(bundle: Bundle?, partial: Boolean = false) {
+    private fun handle(bundle: Bundle?, partial: Boolean = false, gen: Int) {
         val text = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.lowercase(Locale("pt", "BR")) ?: return
         val cmd = when {
             text.contains("trocar") || text.contains("virar") || text.contains("inverter") -> "flip"
@@ -86,25 +117,36 @@ class VoiceCommandListener(
         if (cmd == lastCommand && now - lastCommandAt < commandCooldownMs) return
         lastCommand = cmd
         lastCommandAt = now
-        main.post { onCommand(cmd) }
+        main.post { if (isCurrent(gen)) onCommand(cmd) }
     }
 
-    private fun scheduleRestart() {
-        if (!active) return
-        main.removeCallbacks(restartRunnable)
-        main.postDelayed(restartRunnable, 700L)
+    private fun scheduleRestart(gen: Int) {
+        if (!isCurrent(gen)) return
+        restartRunnable?.let { main.removeCallbacks(it) }
+        val r = Runnable { if (isCurrent(gen)) startListening(gen) }
+        restartRunnable = r
+        main.postDelayed(r, 700L)
     }
 
-    private val restartRunnable = Runnable { startListening() }
+    private fun releaseRecognizer() {
+        val r = recognizer ?: return
+        recognizer = null
+        runCatching { r.cancel() }
+        runCatching { r.destroy() }
+    }
 
     fun stop() {
         active = false
+        generation++
         lastCommand = null
         lastCommandAt = 0L
-        main.removeCallbacks(restartRunnable)
-        main.post {
-            runCatching { recognizer?.destroy() }
-            recognizer = null
+        restartRunnable?.let { main.removeCallbacks(it) }
+        restartRunnable = null
+        main.removeCallbacksAndMessages(null)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            releaseRecognizer()
+        } else {
+            main.post { releaseRecognizer() }
         }
     }
 }

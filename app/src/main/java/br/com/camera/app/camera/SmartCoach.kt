@@ -26,6 +26,7 @@ object SmartCoach {
         smartAutoEvEnabled: Boolean
     ): CoachingTip {
         val absRoll = abs(level.rollDegrees)
+        val presetsAllowed = mode != CameraMode.NORMAL && mode != CameraMode.FIP && mode != CameraMode.VIDEO
 
         // 1. Hand shake warning in low light
         if (analysis.scene == SceneType.LOW_LIGHT && !level.isSteady) {
@@ -89,8 +90,8 @@ object SmartCoach {
                     id = "portrait_zoom",
                     headline = "Experimente o zoom 2× para retratos",
                     detail = "Dê dois passos para trás e use 2× (recorte lossless do sensor de 200MP). O rosto fica mais proporcional e o fundo mais suave!",
-                    actionLabel = if (currentPreset != PhotoPreset.PORTRAIT_WARM) "Modo Retrato" else null,
-                    suggestedPreset = if (currentPreset != PhotoPreset.PORTRAIT_WARM) PhotoPreset.PORTRAIT_WARM else null,
+                    actionLabel = if (presetsAllowed && currentPreset != PhotoPreset.PORTRAIT_WARM) "Modo Retrato" else null,
+                    suggestedPreset = if (presetsAllowed && currentPreset != PhotoPreset.PORTRAIT_WARM) PhotoPreset.PORTRAIT_WARM else null,
                     suggestedGrid = if (currentGrid != GridOverlayType.PORTRAIT) GridOverlayType.PORTRAIT else null,
                     severity = TipSeverity.CREATIVE
                 )
@@ -117,8 +118,8 @@ object SmartCoach {
                 id = "night_ready",
                 headline = "Cena noturna: mantenha firme 1s",
                 detail = "A abertura f/1.65 com Super Pixel está captando bastante luz. Toque no ponto mais brilhante se as luzes estiverem estourando.",
-                actionLabel = if (currentPreset != PhotoPreset.CLEAN_NIGHT) "Perfil Noite" else null,
-                suggestedPreset = if (currentPreset != PhotoPreset.CLEAN_NIGHT) PhotoPreset.CLEAN_NIGHT else null,
+                actionLabel = if (presetsAllowed && currentPreset != PhotoPreset.CLEAN_NIGHT) "Perfil Noite" else null,
+                suggestedPreset = if (presetsAllowed && currentPreset != PhotoPreset.CLEAN_NIGHT) PhotoPreset.CLEAN_NIGHT else null,
                 severity = TipSeverity.CREATIVE
             )
         }
@@ -129,8 +130,8 @@ object SmartCoach {
                 id = "landscape_sky",
                 headline = "Céu bonito! Alinhe na grade",
                 detail = "Coloque o horizonte na linha inferior se o céu for o destaque, ou na superior se quiser mostrar mais o chão.",
-                actionLabel = if (currentPreset != PhotoPreset.VIVID_LANDSCAPE) "Perfil Paisagem" else null,
-                suggestedPreset = if (currentPreset != PhotoPreset.VIVID_LANDSCAPE) PhotoPreset.VIVID_LANDSCAPE else null,
+                actionLabel = if (presetsAllowed && currentPreset != PhotoPreset.VIVID_LANDSCAPE) "Perfil Paisagem" else null,
+                suggestedPreset = if (presetsAllowed && currentPreset != PhotoPreset.VIVID_LANDSCAPE) PhotoPreset.VIVID_LANDSCAPE else null,
                 severity = TipSeverity.CREATIVE
             )
         }
@@ -141,8 +142,8 @@ object SmartCoach {
                 id = "sunset_ready",
                 headline = "Pôr do sol detectado! Proteja o céu",
                 detail = "Toque no céu e deslize o EV para -0.3 ou -0.7 para manter o laranja sem estourar os realces.",
-                actionLabel = if (currentPreset != PhotoPreset.VIVID_LANDSCAPE) "Perfil Paisagem" else null,
-                suggestedPreset = if (currentPreset != PhotoPreset.VIVID_LANDSCAPE) PhotoPreset.VIVID_LANDSCAPE else null,
+                actionLabel = if (presetsAllowed && currentPreset != PhotoPreset.VIVID_LANDSCAPE) "Perfil Paisagem" else null,
+                suggestedPreset = if (presetsAllowed && currentPreset != PhotoPreset.VIVID_LANDSCAPE) PhotoPreset.VIVID_LANDSCAPE else null,
                 severity = TipSeverity.CREATIVE
             )
         }
@@ -165,8 +166,8 @@ object SmartCoach {
                 id = "food_tip",
                 headline = "Luz quente ótima p/ comida ou produto",
                 detail = "Pratos altos brilham a 45°. Pizzas e mesas completas ficam incríveis de cima (90°) — use 2× para não fazer sombra!",
-                actionLabel = if (currentPreset != PhotoPreset.FOOD_APPETITE) "Perfil Comida" else null,
-                suggestedPreset = if (currentPreset != PhotoPreset.FOOD_APPETITE) PhotoPreset.FOOD_APPETITE else null,
+                actionLabel = if (presetsAllowed && currentPreset != PhotoPreset.FOOD_APPETITE) "Perfil Comida" else null,
+                suggestedPreset = if (presetsAllowed && currentPreset != PhotoPreset.FOOD_APPETITE) PhotoPreset.FOOD_APPETITE else null,
                 suggestedGrid = if (currentGrid != GridOverlayType.FLAT_LAY) GridOverlayType.FLAT_LAY else null,
                 severity = TipSeverity.CREATIVE
             )

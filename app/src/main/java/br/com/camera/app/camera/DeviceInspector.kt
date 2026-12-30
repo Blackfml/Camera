@@ -65,11 +65,10 @@ object DeviceInspector {
                 }
 
                 val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
-                val supportsRaw = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)
+                val hasRawCapability = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)
                 val supportsManual = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
                 val supportsUhr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR)
-                if (supportsRaw) anyRaw = true
                 if (supportsManual) anyManual = true
 
                 val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0)
@@ -91,6 +90,12 @@ object DeviceInspector {
                 } else null
                 val maxResJpegSizes = runCatching { maxResMap?.getOutputSizes(ImageFormat.JPEG).orEmpty().toList() }.getOrDefault(emptyList())
                 val maxResRawSizes = runCatching { maxResMap?.getOutputSizes(ImageFormat.RAW_SENSOR).orEmpty().toList() }.getOrDefault(emptyList())
+                val supportsRaw = RawCapabilityPolicy.lensSupportsRaw(
+                    hasRawCapability = hasRawCapability,
+                    rawSizeCount = rawSizes.size,
+                    maxResolutionRawSizeCount = maxResRawSizes.size
+                )
+                if (supportsRaw) anyRaw = true
                 val allSizes = jpegSizes + highResJpegSizes + maxResJpegSizes
                 val maxJpeg = maxSize(allSizes)
 

@@ -221,7 +221,7 @@ object ProTipsLibrary {
             howTo = "Grave em 1080p30, tire a capa em sessões longas e feche apps em segundo plano."
         ),
         ProTipItem(
-            id = "light_golden_hour",
+            id = "light_golden_hour_sunset",
             category = TipCategory.LIGHT,
             title = "Golden Hour: 1h antes do pôr do sol",
             summary = "A luz fica dourada, baixa e suave, com sombras longas.",
@@ -235,7 +235,7 @@ object ProTipsLibrary {
             howTo = "Apoie o celular em um muro ou tripé e deixe o Modo Noite capturar 3 quadros."
         ),
         ProTipItem(
-            id = "light_window",
+            id = "light_window_side",
             category = TipCategory.LIGHT,
             title = "Janela lateral é o softbox natural",
             summary = "A luz vem de lado e cria volume no rosto sem achatar os traços.",

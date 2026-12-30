@@ -1,9 +1,12 @@
 package br.com.camera.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,21 +106,39 @@ fun FipStyleBar(
         ) {
             FipStyle.entries.forEach { style ->
                 val isSelected = style == selectedStyle
+                val press = remember(style) { MutableInteractionSource() }
+                val background by animateColorAsState(
+                    targetValue = if (isSelected) CameraColors.Amber else CameraColors.SurfaceElevated,
+                    label = "fipBackground"
+                )
+                val borderColor by animateColorAsState(
+                    targetValue = if (isSelected) CameraColors.Amber else CameraColors.GlassBorder,
+                    label = "fipBorder"
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (isSelected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                    label = "fipText"
+                )
                 Box(
                     modifier = Modifier
+                        .pressScale(press)
+                        .glow(CameraColors.Amber, spread = 5.dp, alpha = if (isSelected) 0.3f else 0f)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSelected) CameraColors.Amber else CameraColors.SurfaceElevated)
+                        .background(background)
                         .border(
                             width = 0.8.dp,
-                            color = if (isSelected) CameraColors.Amber else CameraColors.GlassBorder,
+                            color = borderColor,
                             shape = RoundedCornerShape(12.dp)
                         )
-                        .clickable { onSelect(style) }
+                        .clickable(
+                            interactionSource = press,
+                            indication = LocalIndication.current
+                        ) { onSelect(style) }
                         .padding(horizontal = 11.dp, vertical = 5.dp)
                 ) {
                     Text(
                         text = style.label,
-                        color = if (isSelected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                        color = textColor,
                         fontSize = 11.5.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
@@ -150,21 +171,39 @@ fun PresetCarouselBar(
         ) {
             PhotoPreset.entries.forEach { preset ->
                 val isSelected = preset == selectedPreset
+                val press = remember(preset) { MutableInteractionSource() }
+                val background by animateColorAsState(
+                    targetValue = if (isSelected) CameraColors.Amber else CameraColors.SurfaceElevated,
+                    label = "presetBackground"
+                )
+                val borderColor by animateColorAsState(
+                    targetValue = if (isSelected) CameraColors.Amber else CameraColors.GlassBorder,
+                    label = "presetBorder"
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (isSelected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                    label = "presetText"
+                )
                 Box(
                     modifier = Modifier
+                        .pressScale(press)
+                        .glow(CameraColors.Amber, spread = 5.dp, alpha = if (isSelected) 0.3f else 0f)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSelected) CameraColors.Amber else CameraColors.SurfaceElevated)
+                        .background(background)
                         .border(
                             width = 0.8.dp,
-                            color = if (isSelected) CameraColors.Amber else CameraColors.GlassBorder,
+                            color = borderColor,
                             shape = RoundedCornerShape(12.dp)
                         )
-                        .clickable { onSelect(preset) }
+                        .clickable(
+                            interactionSource = press,
+                            indication = LocalIndication.current
+                        ) { onSelect(preset) }
                         .padding(horizontal = 11.dp, vertical = 5.dp)
                 ) {
                     Text(
                         text = preset.label,
-                        color = if (isSelected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                        color = textColor,
                         fontSize = 11.5.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,

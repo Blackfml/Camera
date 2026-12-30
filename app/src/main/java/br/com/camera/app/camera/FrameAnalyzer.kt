@@ -4,6 +4,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import br.com.camera.app.model.LiveAnalysis
 import br.com.camera.app.model.SceneType
+import br.com.camera.app.processing.sceneWithPortrait
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -323,8 +324,7 @@ class FrameAnalyzer(
         sharpness: Float,
         faceCount: Int
     ): SceneType {
-        return when {
-            faceCount > 0 -> SceneType.PORTRAIT
+        val baseScene = when {
             meanY < 68f || crushedPct > 28f -> SceneType.LOW_LIGHT
             borderY - centerY > 42f && clippedPct > 4f -> SceneType.BACKLIGHT
             clippedPct > 11f || meanY > 190f -> SceneType.HARSH_SUN
@@ -339,5 +339,6 @@ class FrameAnalyzer(
             warmth > 0.14f && satMean > 0.26f && meanY in 95f..185f -> SceneType.FOOD_WARM
             else -> SceneType.BALANCED
         }
+        return sceneWithPortrait(baseScene, faceCount)
     }
 }

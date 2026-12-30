@@ -6,6 +6,7 @@ import androidx.compose.runtime.Immutable
 
 @Immutable
 enum class CameraMode(val label: String) {
+    NORMAL("FOTO"),
     AUTO_PRO("AUTO IA"),
     FIP("FIP"),
     PORTRAIT("RETRATO"),
@@ -297,6 +298,129 @@ enum class PhotoPreset(
     val isMonochrome: Boolean get() = this == BW_EDITORIAL
 }
 
+enum class StudioLookPreset(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val recipe: EnhancementRecipe
+) {
+    ESTRADA_TEAL(
+        id = "estrada_teal",
+        label = "Estrada Teal",
+        subtitle = "Céu ciano profundo, sombras frias e nitidez limpa",
+        recipe = EnhancementRecipe(
+            contrast = 0.14f, highlights = -0.18f, shadows = 0.06f, dehaze = 0.14f,
+            clarity = 0.08f, saturation = 0.06f, vibrance = 0.18f, temperature = -0.06f,
+            tint = -0.03f, sharpness = 0.16f, vignette = 0.08f,
+            splitShadowHue = 0.56f, splitShadowSat = 0.18f,
+            splitHighlightHue = 0.53f, splitHighlightSat = 0.06f,
+            curveShadows = -0.06f
+        )
+    ),
+    TEMPESTADE_AMBAR(
+        id = "tempestade_ambar",
+        label = "Tempestade Âmbar",
+        subtitle = "Nuvens densas e pôr do sol dourado dramático",
+        recipe = EnhancementRecipe(
+            contrast = 0.12f, highlights = -0.26f, shadows = 0.10f, dehaze = 0.16f,
+            clarity = 0.10f, saturation = 0.04f, vibrance = 0.16f, temperature = 0.14f,
+            tint = 0.02f, sharpness = 0.14f, vignette = 0.14f,
+            splitShadowHue = 0.65f, splitShadowSat = 0.08f,
+            splitHighlightHue = 0.08f, splitHighlightSat = 0.20f,
+            curveShadows = -0.04f, curveHighlights = -0.08f
+        )
+    ),
+    GOLDEN_RETRATO(
+        id = "golden_retrato",
+        label = "Golden Retrato",
+        subtitle = "Luz dourada de janela, sombras quentes e grão sutil",
+        recipe = EnhancementRecipe(
+            exposureEv = -0.06f, contrast = 0.10f, highlights = -0.14f, shadows = -0.06f,
+            saturation = 0.02f, vibrance = 0.12f, temperature = 0.18f, tint = 0.03f,
+            clarity = -0.04f, sharpness = 0.08f, vignette = 0.18f, grain = 0.10f,
+            splitShadowHue = 0.07f, splitShadowSat = 0.10f,
+            splitHighlightHue = 0.09f, splitHighlightSat = 0.16f,
+            curveShadows = -0.08f, curveMids = 0.04f
+        )
+    ),
+    EDITORIAL_NUBLADO(
+        id = "editorial_nublado",
+        label = "Editorial Nublado",
+        subtitle = "Fílmico suave, baixa saturação e verdes frios",
+        recipe = EnhancementRecipe(
+            contrast = -0.04f, highlights = -0.16f, shadows = 0.14f, dehaze = 0.04f,
+            saturation = -0.28f, vibrance = 0.04f, temperature = -0.03f, tint = -0.04f,
+            clarity = 0.04f, sharpness = 0.08f, vignette = 0.08f, grain = 0.08f,
+            splitShadowHue = 0.36f, splitShadowSat = 0.06f,
+            curveShadows = 0.06f, curveHighlights = -0.06f
+        )
+    ),
+    NOITE_PRATA(
+        id = "noite_prata",
+        label = "Noite Prata",
+        subtitle = "Alto contraste noturno, quase P&B com nuvens prateadas",
+        recipe = EnhancementRecipe(
+            exposureEv = -0.12f, contrast = 0.26f, highlights = -0.28f, shadows = -0.16f,
+            dehaze = 0.18f, clarity = 0.14f, saturation = -0.78f, vibrance = -0.08f,
+            temperature = 0.02f, sharpness = 0.14f, vignette = 0.20f,
+            splitHighlightHue = 0.10f, splitHighlightSat = 0.08f,
+            curveShadows = -0.14f, curveHighlights = -0.10f
+        )
+    ),
+    CREPUSCULO_CORAL(
+        id = "crepusculo_coral",
+        label = "Crepúsculo Coral",
+        subtitle = "Sombras roxo-azuladas e realces coral/magenta",
+        recipe = EnhancementRecipe(
+            contrast = 0.16f, highlights = -0.22f, shadows = 0.04f, dehaze = 0.14f,
+            clarity = 0.08f, saturation = 0.08f, vibrance = 0.20f, temperature = 0.10f,
+            tint = 0.10f, sharpness = 0.14f, vignette = 0.16f,
+            splitShadowHue = 0.72f, splitShadowSat = 0.18f,
+            splitHighlightHue = 0.04f, splitHighlightSat = 0.22f,
+            curveShadows = -0.08f
+        )
+    ),
+    MIRANTE_FILME(
+        id = "mirante_filme",
+        label = "Mirante Filme",
+        subtitle = "Outdoor matte, sombras quentes e céu azul pastel",
+        recipe = EnhancementRecipe(
+            exposureEv = 0.04f, contrast = 0.02f, highlights = -0.18f, shadows = 0.16f,
+            saturation = -0.12f, vibrance = 0.08f, temperature = 0.02f, tint = 0.02f,
+            clarity = 0.02f, sharpness = 0.10f, vignette = 0.06f, grain = 0.08f,
+            splitShadowHue = 0.05f, splitShadowSat = 0.08f,
+            splitHighlightHue = 0.56f, splitHighlightSat = 0.08f,
+            curveShadows = 0.08f, curveHighlights = -0.06f
+        )
+    ),
+    CEU_DOURADO_AZUL(
+        id = "ceu_dourado_azul",
+        label = "Céu Dourado Azul",
+        subtitle = "Céu azul cobalto, nuvens douradas e silhuetas marcadas",
+        recipe = EnhancementRecipe(
+            contrast = 0.16f, highlights = -0.16f, shadows = -0.12f, dehaze = 0.14f,
+            clarity = 0.10f, saturation = 0.06f, vibrance = 0.22f, temperature = 0.03f,
+            sharpness = 0.14f, vignette = 0.10f,
+            splitShadowHue = 0.62f, splitShadowSat = 0.10f,
+            splitHighlightHue = 0.09f, splitHighlightSat = 0.14f,
+            curveShadows = -0.12f, curveHighlights = -0.04f
+        )
+    ),
+    PRAIA_TURQUESA(
+        id = "praia_turquesa",
+        label = "Praia Turquesa",
+        subtitle = "Tropical claro, céu turquesa, areia quente e alta claridade",
+        recipe = EnhancementRecipe(
+            exposureEv = 0.06f, contrast = 0.12f, highlights = -0.20f, shadows = 0.22f,
+            dehaze = 0.16f, clarity = 0.16f, saturation = 0.10f, vibrance = 0.22f,
+            temperature = 0.02f, tint = -0.04f, sharpness = 0.18f, vignette = 0.04f,
+            splitShadowHue = 0.48f, splitShadowSat = 0.10f,
+            splitHighlightHue = 0.08f, splitHighlightSat = 0.08f,
+            curveShadows = 0.06f, curveHighlights = -0.04f
+        )
+    )
+}
+
 @Immutable
 data class EnhancementRecipe(
     val exposureEv: Float = 0f,      // -1.0 .. +1.0 (mapped to gain)
@@ -467,7 +591,7 @@ data class CameraSettings(
     val saveOriginalToo: Boolean = false,
     val coachingEnabled: Boolean = true,
     val aspectRatio: CaptureAspectRatio = CaptureAspectRatio.RATIO_4_3,
-    val jpegQuality: Int = 100,
+    val jpegQuality: Int = 95,
     val colorProfile: br.com.camera.app.processing.ColorProfile = br.com.camera.app.processing.ColorProfile.SRGB,
     val fipStyle: FipStyle = FipStyle.DEFAULT,
     val autoOpenStudio: Boolean = false,
@@ -485,7 +609,7 @@ data class CameraSettings(
     val videoMuted: Boolean = false,
     val torchStrengthLevel: Int = 2,
     val agslPreview: Boolean = true,
-    val hdrPlusEnabled: Boolean = true,
+    val hdrPlusEnabled: Boolean = false,
     val nightMultiFrameEnabled: Boolean = true,
     val rawDngEnabled: Boolean = false,
     val oneHandMode: Boolean = false,

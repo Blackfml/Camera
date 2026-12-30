@@ -6,11 +6,19 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -44,12 +52,18 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Rotate90DegreesCcw
@@ -61,18 +75,21 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TipsAndUpdates
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -105,9 +122,15 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import br.com.camera.app.model.PhotoPreset
+import br.com.camera.app.model.PresetExportFormat
+import br.com.camera.app.model.PresetType
+import br.com.camera.app.model.SavedPreset
+import br.com.camera.app.model.StudioLookPreset
 import br.com.camera.app.model.StudioVariation
 import br.com.camera.app.ui.CameraUiState
 import br.com.camera.app.ui.CameraViewModel
+import br.com.camera.app.ui.components.glow
+import br.com.camera.app.ui.components.pressScale
 import br.com.camera.app.ui.theme.CameraColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -149,7 +172,7 @@ fun StudioScreen(
 
     BackHandler(enabled = fullscreenPreview) { fullscreenPreview = false }
 
-    LaunchedEffect(Unit) { viewModel.refreshFavoriteRecipes() }
+    LaunchedEffect(Unit) { viewModel.refreshPresetLibrary() }
 
     Column(
         modifier = Modifier
@@ -494,6 +517,7 @@ fun StudioScreen(
                         }
                         Spacer(Modifier.width(2.dp))
                         val autoAiActive = state.studioPreset == PhotoPreset.AUTO_AI
+                        val autoAiPress = remember { MutableInteractionSource() }
                         Button(
                             onClick = viewModel::applyStudioAutoEnhance,
                             colors = ButtonDefaults.buttonColors(
@@ -502,7 +526,15 @@ fun StudioScreen(
                             ),
                             shape = RoundedCornerShape(9.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.height(30.dp)
+                            interactionSource = autoAiPress,
+                            modifier = Modifier
+                                .height(30.dp)
+                                .glow(
+                                    if (autoAiActive) CameraColors.Emerald else CameraColors.Amber,
+                                    spread = 10.dp,
+                                    alpha = 0.25f
+                                )
+                                .pressScale(autoAiPress)
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(4.dp))
@@ -549,7 +581,11 @@ fun StudioScreen(
                 }
             }
 
-            if (showInfo) {
+            AnimatedVisibility(
+                visible = showInfo,
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.97f),
+                exit = fadeOut(tween(120))
+            ) {
                 StudioInfoPanel(state = state, onClose = { showInfo = false })
             }
 
@@ -562,23 +598,41 @@ fun StudioScreen(
             ) {
                 StudioTab.entries.forEach { tab ->
                     val selected = activeTab == tab
+                    val press = remember(tab) { MutableInteractionSource() }
+                    val background by animateColorAsState(
+                        targetValue = if (selected) CameraColors.SurfaceElevated else Color.Transparent,
+                        label = "studioTabBackground"
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (selected) CameraColors.Amber else Color.Transparent,
+                        label = "studioTabBorder"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (selected) CameraColors.Amber else CameraColors.TextSecondary,
+                        label = "studioTabText"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .pressScale(press)
+                            .glow(CameraColors.Amber, spread = 4.dp, alpha = if (selected) 0.22f else 0f)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) CameraColors.SurfaceElevated else Color.Transparent)
+                            .background(background)
                             .border(
                                 0.7.dp,
-                                if (selected) CameraColors.Amber else Color.Transparent,
+                                borderColor,
                                 RoundedCornerShape(9.dp)
                             )
-                            .clickable { activeTab = tab }
+                            .clickable(
+                                interactionSource = press,
+                                indication = LocalIndication.current
+                            ) { activeTab = tab }
                             .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = tab.label,
-                            color = if (selected) CameraColors.Amber else CameraColors.TextSecondary,
+                            color = textColor,
                             fontSize = 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                         )
@@ -889,13 +943,14 @@ fun StudioScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = state.studioSavedFeedback ?: "Salvo automaticamente em Pictures/camera",
+                    text = state.studioSavedFeedback ?: "Edições não são salvas automaticamente",
                     color = if (state.studioSavedFeedback != null) CameraColors.Emerald else CameraColors.TextSecondary,
                     fontSize = 10.sp,
                     maxLines = 2,
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(8.dp))
+                val savePress = remember { MutableInteractionSource() }
                 Button(
                     onClick = viewModel::saveStudioPhoto,
                     enabled = !state.isStudioWorking,
@@ -905,7 +960,11 @@ fun StudioScreen(
                     ),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.height(36.dp)
+                    interactionSource = savePress,
+                    modifier = Modifier
+                        .height(36.dp)
+                        .glow(CameraColors.Emerald, spread = 12.dp, alpha = 0.25f)
+                        .pressScale(savePress)
                 ) {
                     Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
@@ -972,13 +1031,20 @@ private fun StudioToolChip(
     selected: Boolean = false,
     onClick: () -> Unit
 ) {
+    val press = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .height(40.dp)
+            .pressScale(press)
+            .glow(CameraColors.Amber, spread = 4.dp, alpha = if (selected) 0.25f else 0f)
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) CameraColors.AmberSoft else CameraColors.SurfaceElevated)
             .border(0.7.dp, if (selected) CameraColors.Amber else CameraColors.GlassBorder, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = press,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -993,11 +1059,105 @@ private fun PresetsTabContent(
     state: CameraUiState,
     viewModel: CameraViewModel
 ) {
-    val favorites = viewModel.favoriteRecipes.collectAsState().value
     val quickCommands = listOf(
         "Salvar céu", "Pele natural", "Tirar amarelão",
         "Mais cinema", "Comida viva", "Tirar névoa"
     )
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importPresetFromUri(uri)
+    }
+    var pendingExport by remember { mutableStateOf<SavedPreset?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val target = pendingExport
+        pendingExport = null
+        if (uri != null && target != null) viewModel.exportSavedPresetToUri(target.id, uri)
+    }
+    var pendingRawExport by remember { mutableStateOf<Pair<SavedPreset, PresetExportFormat>?>(null) }
+    val rawExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        val pending = pendingRawExport
+        pendingRawExport = null
+        if (uri != null && pending != null) {
+            viewModel.exportSavedPresetToUri(pending.first.id, uri, pending.second)
+        }
+    }
+    var showSaveDialog by remember { mutableStateOf(false) }
+    var saveName by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<SavedPreset?>(null) }
+    var renameName by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<SavedPreset?>(null) }
+
+    if (showSaveDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveDialog = false },
+            title = { Text("Salvar preset atual") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = saveName,
+                        onValueChange = { saveName = it.take(60) },
+                        label = { Text("Nome do preset") },
+                        singleLine = true
+                    )
+                    if (state.studioLutName != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "A LUT ativa “${state.studioLutName}” será anexada ao preset.",
+                            color = CameraColors.Cyan,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.saveCurrentRecipeToLibrary(saveName)
+                    showSaveDialog = false
+                }) { Text("Salvar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Renomear preset") },
+            text = {
+                OutlinedTextField(
+                    value = renameName,
+                    onValueChange = { renameName = it.take(60) },
+                    label = { Text("Novo nome") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.renameSavedPreset(target.id, renameName)
+                    renameTarget = null
+                }) { Text("Renomear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancelar") }
+            }
+        )
+    }
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Excluir preset?") },
+            text = { Text("“${target.name}” será removido da biblioteca.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteSavedPreset(target.id)
+                    deleteTarget = null
+                }) { Text("Excluir") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancelar") }
+            }
+        )
+    }
 
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         // 5 AI-generated versions for this photo
@@ -1060,7 +1220,141 @@ private fun PresetsTabContent(
             )
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "LOOKS CINEMATOGRÁFICOS",
+                color = CameraColors.TextSecondary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp
+            )
+            Text(
+                text = "Receitas do Estúdio",
+                color = CameraColors.TextSecondary,
+                fontSize = 9.sp
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            StudioLookPreset.entries.forEach { look ->
+                StudioLookCard(
+                    look = look,
+                    thumb = state.studioLookThumbs[look.id]?.asImageBitmap(),
+                    selected = state.studioLookId == look.id,
+                    onClick = { viewModel.applyStudioLook(look) }
+                )
+            }
+        }
+        if (state.studioLookId != null && state.studioLookBaseRecipe != null) {
+            StudioSlider(
+                label = "Intensidade do look",
+                value = state.studioLookIntensity,
+                range = 0f..1f,
+                valueLabel = { "${(it * 100f).roundToInt()}%" },
+                onChange = { viewModel.setStudioLookIntensity(it) }
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "MEUS PRESETS",
+                color = CameraColors.TextSecondary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                PresetHeaderAction(
+                    label = "Importar",
+                    icon = Icons.Rounded.FileUpload,
+                    onClick = { importLauncher.launch(arrayOf("*/*")) }
+                )
+                PresetHeaderAction(
+                    label = "Salvar atual",
+                    icon = Icons.Rounded.Save,
+                    highlighted = true,
+                    onClick = {
+                        saveName = "Preset ${state.presetLibrary.size + 1}"
+                        showSaveDialog = true
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        if (state.presetLibrary.isEmpty()) {
+            Text(
+                text = "Salve a receita atual ou importe .json, .cube ou .xmp para reutilizar aqui.",
+                color = CameraColors.TextSecondary,
+                fontSize = 9.5.sp,
+                modifier = Modifier.padding(vertical = 6.dp)
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                state.presetLibrary.forEach { preset ->
+                    SavedPresetCard(
+                        preset = preset,
+                        thumb = state.presetThumbs[preset.id]?.asImageBitmap(),
+                        selected = state.studioSavedPresetId == preset.id,
+                        onApply = { viewModel.applyStudioSavedPreset(preset) },
+                        onRename = {
+                            renameName = preset.name
+                            renameTarget = preset
+                        },
+                        onExportJson = {
+                            pendingExport = preset
+                            exportLauncher.launch(presetFileName(preset.name, "json"))
+                        },
+                        onExportXmp = if (preset.type == PresetType.RECIPE) {
+                            {
+                                pendingRawExport = preset to PresetExportFormat.XMP
+                                rawExportLauncher.launch(presetFileName(preset.name, "xmp"))
+                            }
+                        } else null,
+                        onExportCube = if (!preset.filePath.isNullOrBlank()) {
+                            {
+                                pendingRawExport = preset to PresetExportFormat.CUBE
+                                rawExportLauncher.launch(presetFileName(preset.name, "cube"))
+                            }
+                        } else null,
+                        onDelete = { deleteTarget = preset }
+                    )
+                }
+            }
+        }
+        if (state.studioLutName != null) {
+            Spacer(Modifier.height(4.dp))
+            StudioSlider(
+                label = "Intensidade da LUT",
+                value = state.studioLutIntensity,
+                range = 0f..1f,
+                valueLabel = { "${(it * 100f).roundToInt()}%" },
+                onChange = { viewModel.setStudioLutIntensity(it) }
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
 
         // Classic styles
         Text(
@@ -1114,41 +1408,13 @@ private fun PresetsTabContent(
         Spacer(Modifier.height(8.dp))
 
         // Quick commands
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "COMANDOS RÁPIDOS",
-                color = CameraColors.TextSecondary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.5.sp
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(CameraColors.Amber)
-                    .clickable { viewModel.saveCurrentRecipeAsFavorite() }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Icon(
-                    Icons.Rounded.StarBorder,
-                    contentDescription = "Salvar receita",
-                    tint = Color(0xFF1A1200),
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    text = "Salvar Receita",
-                    color = Color(0xFF1A1200),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
+        Text(
+            text = "COMANDOS RÁPIDOS",
+            color = CameraColors.TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.5.sp
+        )
         Spacer(Modifier.height(4.dp))
         Row(
             modifier = Modifier
@@ -1175,48 +1441,285 @@ private fun PresetsTabContent(
             }
         }
 
-        // Saved favorite recipes
-        if (favorites.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "FAVORITAS",
-                color = CameraColors.TextSecondary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.5.sp
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+private fun presetFileName(name: String, extension: String): String {
+    val safe = name.trim()
+        .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+        .trim('_')
+        .ifBlank { "preset" }
+        .take(60)
+    return "$safe.$extension"
+}
+
+@Composable
+private fun PresetHeaderAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    highlighted: Boolean = false,
+    onClick: () -> Unit
+) {
+    val press = remember { MutableInteractionSource() }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .pressScale(press)
+            .glow(CameraColors.Amber, spread = 6.dp, alpha = if (highlighted) 0.22f else 0f)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (highlighted) CameraColors.Amber else CameraColors.SurfaceElevated)
+            .border(
+                0.6.dp,
+                if (highlighted) CameraColors.Amber else CameraColors.GlassBorder,
+                RoundedCornerShape(8.dp)
             )
-            Spacer(Modifier.height(4.dp))
-            Row(
+            .clickable(
+                interactionSource = press,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
+            .padding(horizontal = 8.dp, vertical = 5.dp)
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (highlighted) Color(0xFF1A1200) else CameraColors.Amber,
+            modifier = Modifier.size(13.dp)
+        )
+        Spacer(Modifier.width(3.dp))
+        Text(
+            text = label,
+            color = if (highlighted) Color(0xFF1A1200) else CameraColors.TextPrimary,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun StudioLookCard(
+    look: StudioLookPreset,
+    thumb: ImageBitmap?,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(102.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
+            .border(
+                0.8.dp,
+                if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+                RoundedCornerShape(11.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb,
+                    contentDescription = look.label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = CameraColors.Amber,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = look.label,
+            color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = look.subtitle,
+            color = if (selected) Color(0xFF2F2104) else CameraColors.TextSecondary,
+            fontSize = 8.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SavedPresetCard(
+    preset: SavedPreset,
+    thumb: ImageBitmap?,
+    selected: Boolean,
+    onApply: () -> Unit,
+    onRename: () -> Unit,
+    onExportJson: () -> Unit,
+    onExportXmp: (() -> Unit)?,
+    onExportCube: (() -> Unit)?,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember(preset.id) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .width(112.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
+            .border(
+                0.8.dp,
+                if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+                RoundedCornerShape(11.dp)
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(70.dp)
+                .clip(RoundedCornerShape(topStart = 11.dp, topEnd = 11.dp))
+                .background(Color.Black)
+                .clickable(onClick = onApply)
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb,
+                    contentDescription = preset.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = if (preset.type == PresetType.CUBE_LUT || preset.hasAttachedLut) Icons.Rounded.FilterBAndW else Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = CameraColors.Amber,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .align(Alignment.Center)
+                )
+            }
+            Text(
+                text = when {
+                    preset.type == PresetType.CUBE_LUT -> "LUT"
+                    preset.hasAttachedLut -> "RECEITA+LUT"
+                    else -> "RECEITA"
+                },
+                color = Color.White,
+                fontSize = 7.5.sp,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 7.dp, top = 4.dp, bottom = 4.dp, end = 1.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onApply)
             ) {
-                favorites.forEach { (name, recipe) ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(CameraColors.AmberSoft)
-                            .border(0.7.dp, CameraColors.Amber, RoundedCornerShape(8.dp))
-                            .clickable { viewModel.applyFavoriteRecipe(name, recipe) }
-                            .padding(start = 9.dp, end = 2.dp, top = 3.dp, bottom = 3.dp)
-                    ) {
-                        Icon(Icons.Rounded.Star, contentDescription = null, tint = CameraColors.Amber, modifier = Modifier.size(12.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(name, color = CameraColors.Amber, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                        IconButton(
-                            onClick = { viewModel.deleteFavoriteRecipe(name) },
-                            modifier = Modifier.size(20.dp)
-                        ) {
-                            Text("✕", color = CameraColors.TextSecondary, fontSize = 10.sp)
+                Text(
+                    text = preset.name,
+                    color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (preset.type == PresetType.CUBE_LUT || preset.hasAttachedLut) {
+                        ".cube${preset.lutSize?.takeIf { it > 0 }?.let { " · $it" } ?: ""}"
+                    } else {
+                        "Receita"
+                    },
+                    color = if (selected) Color(0xFF2F2104) else CameraColors.TextSecondary,
+                    fontSize = 8.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = "Opções do preset",
+                        tint = if (selected) Color(0xFF2F2104) else CameraColors.TextSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Renomear", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        onClick = {
+                            menuOpen = false
+                            onRename()
                         }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Exportar JSON", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        onClick = {
+                            menuOpen = false
+                            onExportJson()
+                        }
+                    )
+                    onExportXmp?.let { export ->
+                        DropdownMenuItem(
+                            text = { Text("Exportar .xmp", fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                menuOpen = false
+                                export()
+                            }
+                        )
                     }
+                    onExportCube?.let { export ->
+                        DropdownMenuItem(
+                            text = { Text("Exportar .cube", fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            onClick = {
+                                menuOpen = false
+                                export()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Excluir", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        }
+                    )
                 }
             }
         }
-
-        Spacer(Modifier.height(8.dp))
     }
 }
 
@@ -1227,9 +1730,12 @@ private fun AutoVariationCard(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val press = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .width(88.dp)
+            .pressScale(press)
+            .glow(CameraColors.Amber, spread = 5.dp, alpha = if (selected) 0.28f else 0f)
             .clip(RoundedCornerShape(11.dp))
             .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
             .border(
@@ -1237,7 +1743,11 @@ private fun AutoVariationCard(
                 if (selected) CameraColors.Amber else CameraColors.GlassBorder,
                 RoundedCornerShape(11.dp)
             )
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = press,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .padding(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1291,18 +1801,36 @@ private fun StudioChoiceChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val press = remember { MutableInteractionSource() }
+    val background by animateColorAsState(
+        targetValue = if (selected) CameraColors.Amber else CameraColors.SurfaceElevated,
+        label = "studioChipBackground"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) CameraColors.Amber else CameraColors.GlassBorder,
+        label = "studioChipBorder"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+        label = "studioChipText"
+    )
     Box(
         modifier = Modifier
+            .pressScale(press)
+            .glow(CameraColors.Amber, spread = 4.dp, alpha = if (selected) 0.25f else 0f)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) CameraColors.Amber else CameraColors.SurfaceElevated)
-            .border(0.6.dp, if (selected) CameraColors.Amber else CameraColors.GlassBorder, RoundedCornerShape(8.dp))
-            .clickable { onClick() }
+            .background(background)
+            .border(0.6.dp, borderColor, RoundedCornerShape(8.dp))
+            .clickable(
+                interactionSource = press,
+                indication = LocalIndication.current
+            ) { onClick() }
             .height(36.dp)
             .padding(horizontal = 10.dp)
     ) { Box(contentAlignment = Alignment.Center) {
         Text(
             text = label,
-            color = if (selected) Color(0xFF140D00) else CameraColors.TextPrimary,
+            color = textColor,
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold
         )
@@ -1355,11 +1883,18 @@ private fun StudioInfoPanel(state: CameraUiState, onClose: () -> Unit) {
 
 @Composable
 private fun StudioActionChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
+            .pressScale(press)
             .clip(RoundedCornerShape(50))
             .background(CameraColors.SurfaceElevated)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                interactionSource = press,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick
+            )
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
