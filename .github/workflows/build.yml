@@ -53,6 +53,27 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk dist/camera-debug.apk
           cp app/build/outputs/apk/release/app-release.apk dist/camera-release.apk
           cd dist && sha256sum *.apk > SHA256SUMS.txt && ls -lh
+      - name: Generate update manifest
+        run: |
+          VERSION_CODE=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          VERSION_NAME=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
+            echo "Não foi possível ler versionCode/versionName" >&2
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$VERSION_NAME" ]; then
+            echo "Tag ${GITHUB_REF_NAME} não corresponde à versionName v$VERSION_NAME" >&2
+            exit 1
+          fi
+          NOTES=$(git log -n 10 --pretty=format:'- %s')
+          python3 scripts/generate_update_json.py \
+            --apk dist/camera-release.apk \
+            --out dist/update.json \
+            --version-code "$VERSION_CODE" \
+            --version-name "$VERSION_NAME" \
+            --apk-name camera-release.apk \
+            --notes "$NOTES"
+          cat dist/update.json
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:

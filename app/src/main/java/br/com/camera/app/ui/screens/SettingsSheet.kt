@@ -22,11 +22,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
@@ -47,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import br.com.camera.app.BuildConfig
 import br.com.camera.app.model.CameraMode
 import br.com.camera.app.model.CameraSettings
 import br.com.camera.app.model.CaptureAspectRatio
@@ -73,7 +76,9 @@ fun SettingsSheet(
     diagnostics: DeviceDiagnostics,
     onUpdate: (CameraSettings, Boolean) -> Unit,
     onDismiss: () -> Unit,
-    viewModel: CameraViewModel? = null
+    viewModel: CameraViewModel? = null,
+    onCheckUpdate: (() -> Unit)? = null,
+    updateChecking: Boolean = false
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val camState = viewModel?.state?.collectAsState()?.value
@@ -555,6 +560,52 @@ fun SettingsSheet(
 
             if (section == 3) {
             Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = CameraColors.GlassBorder)
+            Spacer(Modifier.height(10.dp))
+            Text("Atualizações", color = CameraColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Versão instalada: v${BuildConfig.VERSION_NAME} (código ${BuildConfig.VERSION_CODE})",
+                color = CameraColors.TextSecondary,
+                fontSize = 11.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            val updatePress = remember { MutableInteractionSource() }
+            Button(
+                onClick = {
+                    onDismiss()
+                    onCheckUpdate?.invoke()
+                },
+                enabled = !updateChecking && onCheckUpdate != null,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CameraColors.Amber,
+                    contentColor = Color(0xFF140D00),
+                    disabledContainerColor = CameraColors.SurfaceElevated,
+                    disabledContentColor = CameraColors.TextSecondary
+                ),
+                shape = RoundedCornerShape(10.dp),
+                interactionSource = updatePress,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glow(CameraColors.Amber, spread = 10.dp, alpha = 0.22f)
+                    .pressScale(updatePress)
+            ) {
+                if (updateChecking) {
+                    CircularProgressIndicator(
+                        color = Color(0xFF140D00),
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    text = if (updateChecking) "Procurando atualização…" else "Procurar atualização",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
             HorizontalDivider(color = CameraColors.GlassBorder)
             Spacer(Modifier.height(10.dp))
             Text("Backup de presets (receitas e LUTs)", color = CameraColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)

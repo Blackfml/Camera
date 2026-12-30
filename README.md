@@ -2,7 +2,9 @@
 
 Câmera Android (Compose + CameraX) para o Redmi Note 13 Pro 4G, com foco em controle manual, Auto IA local, Estúdio de edição e modo Vídeo.
 
-## Versão atual: v1.9.1 (versionCode 17)
+## Versão atual: v1.9.2 (versionCode 18)
+
+Novidades v1.9.2: atualização in-app via GitHub Releases — o app verifica automaticamente a cada 6h (e pelo botão em Configurações › Sistema › Atualizações) se há uma release mais nova, mostra uma tela com as novidades e o botão **Atualizar**, baixa o APK com progresso, confere SHA-256 e assinatura antes de abrir a tela de instalação do Android (com fluxo de permissão para instalar apps desconhecidos). O workflow de release agora publica também o `update.json` usado pelo atualizador.
 
 Novidades v1.9.1: integra a v1.8.3 (modo FOTO padrão com ZSL quando suportado, biblioteca de presets/receitas com importação XMP e LUTs `.cube`, looks e histórico do Estúdio, temperatura Kelvin com CCM, melhorias do motor FIP) às Fases 1–3: vídeo até 1080p@60fps com preview limitado a 1080p e proteção térmica com histerese, correções de captura/MediaStore/timelapse/HEVC/RAW/EV/brackets, fidelidade e exportação full-res do Estúdio, e novo visual glow/3D com deck inferior reorganizado.
 
@@ -24,6 +26,29 @@ Novidades v1.7.0: HDR+ com bracketing real de ±1 EV, alinhamento e supressão d
 - Galeria interna com filtros, favoritos, confirmação de exclusão (MediaStore API 30+ e fallback 26–29), atalhos, TileService, deep links `cameraapp://open/...`, botão físico de câmera e backup/importação de presets.
 - Dicas Pro com ícones por categoria e checklist de prática persistente; previsão Golden/Blue Hour com localização e timezone do aparelho.
 - Diagnóstico de câmera detalhado em Configurações: resoluções JPEG padrão/high-res/máxima, RAW, pixel array, UHR, zoom mínimo, câmeras físicas e sondagem de IDs auxiliares.
+- Atualização in-app: checagem de `releases/latest` do GitHub, comparação por `versionCode`, dispensa por versão, download em cache com progresso, verificação SHA-256/tamanho, validação de pacote/versão/assinatura do APK e instalação via FileProvider + `ACTION_VIEW` (com `REQUEST_INSTALL_PACKAGES`).
+
+## Atualizações (in-app)
+
+O app consulta `https://api.github.com/repos/Blackfml/Camera/releases/latest`, baixa o asset `update.json` da release e só oferece atualização quando `versionCode` é maior que o instalado. O `update.json` tem `versionCode`, `versionName`, `apk`, `sha256`, `size` e `notes`; o APK é baixado apenas de `https://github.com/Blackfml/Camera/releases/download/...`, com hash conferido antes de abrir o instalador. Versão dispensada fica registrada por `versionCode` (a checagem manual ignora a dispensa).
+
+Para publicar uma atualização:
+
+1. Suba `versionCode` e `versionName` em `app/build.gradle.kts` (ex.: 19 / `1.9.3`).
+2. Gere o APK de release assinado com as variáveis `RELEASE_KEYSTORE_*` (precisa ser a mesma chave `CN=Blackfml` do app instalado).
+3. Gere o manifesto e publique a release:
+
+```bash
+mkdir -p dist
+cp app/build/outputs/apk/release/app-release.apk dist/camera-release.apk
+python3 scripts/generate_update_json.py --apk dist/camera-release.apk --out dist/update.json \
+  --version-code 19 --version-name 1.9.3 --apk-name camera-release.apk --notes "- Novidades..."
+cd dist && sha256sum camera-release.apk > SHA256SUMS.txt && cd ..
+gh release create v1.9.3 --title "v1.9.3" --notes "Novidades da v1.9.3" \
+  dist/camera-release.apk dist/update.json dist/SHA256SUMS.txt
+```
+
+Alternativamente, faça push da tag `v1.9.3` para o workflow `Build, Test & Release` gerar `dist/*` (incluindo `update.json` e `camera-release.apk`) e anexar à release automaticamente — desde que os secrets `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` e `RELEASE_KEY_PASSWORD` estejam configurados no repositório; sem eles o CI assina com a chave de debug e o APK não instala por cima do app release.
 
 ## Build
 
@@ -37,7 +62,7 @@ gradle :app:assembleRelease
 
 Release assinada usa `RELEASE_KEYSTORE_PATH`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` e `RELEASE_KEY_PASSWORD`; sem secrets cai na chave de debug.
 
-Validação: `gradle :app:testDebugUnitTest --offline` cobre 105 testes em 16 suítes (Auto EV, normalização de FPS, perfis de cor, geometria, LUT, alinhamento de quadros, política de ZSL/PhotoCapturePolicy, presets/LUTs, fidelidade do Estúdio, estados da UI e políticas de captura). Recursos dependentes de hardware (1080p60, ZSL, OIS/EIS, RAW, microfone externo, thermal e Light Trails no limite do sensor) precisam ser conferidos em aparelho físico; a fusão, os fallbacks e as regras puras são testados localmente.
+Validação: `gradle :app:testDebugUnitTest --offline` cobre 117 testes em 17 suítes (Auto EV, normalização de FPS, perfis de cor, geometria, LUT, alinhamento de quadros, política de ZSL/PhotoCapturePolicy, presets/LUTs, fidelidade do Estúdio, estados da UI, políticas de captura e parser do atualizador). Recursos dependentes de hardware (1080p60, ZSL, OIS/EIS, RAW, microfone externo, thermal e Light Trails no limite do sensor) e a instalação física da atualização precisam ser conferidos em aparelho físico; a fusão, os fallbacks e as regras puras são testados localmente.
 
 ## Saída
 

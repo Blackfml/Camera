@@ -80,8 +80,11 @@ import br.com.camera.app.ui.screens.GalleryScreen
 import br.com.camera.app.ui.screens.SettingsSheet
 import br.com.camera.app.ui.screens.StudioScreen
 import br.com.camera.app.ui.screens.TipsLibraryScreen
+import br.com.camera.app.ui.components.UpdateDialog
 import br.com.camera.app.ui.components.glow
 import br.com.camera.app.ui.components.pressScale
+import br.com.camera.app.updater.UpdatePhase
+import br.com.camera.app.updater.UpdateViewModel
 import br.com.camera.app.ui.theme.CameraColors
 import br.com.camera.app.ui.theme.CameraTheme
 
@@ -97,6 +100,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val viewModel: CameraViewModel by viewModels()
+    private val updateViewModel: UpdateViewModel by viewModels()
     private var onboardingVisible = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -110,6 +114,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             CameraTheme {
                 val state by viewModel.state.collectAsState()
+                val updateState by updateViewModel.state.collectAsState()
                 val prefs = remember { getSharedPreferences("camera_prefs", MODE_PRIVATE) }
                 var showOnboarding by remember { mutableStateOf(!prefs.getBoolean("onboarding_done", false)) }
                 SideEffect { onboardingVisible = showOnboarding }
@@ -187,6 +192,10 @@ class MainActivity : ComponentActivity() {
                         Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                         viewModel.consumeToast()
                     }
+                }
+
+                LaunchedEffect(hasCameraPermission, showOnboarding) {
+                    if (hasCameraPermission && !showOnboarding) updateViewModel.checkAutomatically()
                 }
 
                 if (!hasCameraPermission) {
@@ -287,9 +296,21 @@ class MainActivity : ComponentActivity() {
                             diagnostics = state.diagnostics,
                             onUpdate = viewModel::updateSettings,
                             onDismiss = { viewModel.setSettingsSheetVisible(false) },
-                            viewModel = viewModel
+                            viewModel = viewModel,
+                            onCheckUpdate = updateViewModel::checkManually,
+                            updateChecking = updateState.phase == UpdatePhase.CHECKING
                         )
                     }
+
+                    UpdateDialog(
+                        state = updateState,
+                        currentVersionName = BuildConfig.VERSION_NAME,
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        onUpdate = updateViewModel::startUpdate,
+                        onDismiss = updateViewModel::dismiss,
+                        onOpenPermission = updateViewModel::requestInstallPermission,
+                        onRetry = updateViewModel::retry
+                    )
                 }
             }
         }
@@ -298,6 +319,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.onHostResume()
+        updateViewModel.onHostResume()
         handleLaunchIntent(intent)
     }
 
